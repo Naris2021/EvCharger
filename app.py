@@ -27,6 +27,12 @@ if not LONGDO_KEY:
 if "saved_gps" not in st.session_state:
     st.session_state.saved_gps = None
 
+if "origin_text" not in st.session_state:
+    st.session_state.origin_text = ""
+
+if "dest_text" not in st.session_state:
+    st.session_state.dest_text = ""
+
 if "active_route_text" not in st.session_state:
     st.session_state.active_route_text = ""
 
@@ -337,24 +343,43 @@ def search_ev_chargers(path_tuple, radius_km, api_key, ocm_key):
     return results
 
 with st.form("longdo_ev_form"):
-    pasted_route = st.text_input(
-        "วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือพิมพ์ชื่อสถานที่/พิกัดปลายทาง:",
-        value=st.session_state.active_route_text,
-        placeholder="วางลิงก์ Google Maps หรือพิมพ์ชื่อปลายทาง (เช่น หัวหิน, พัทยา, 12.568, 99.957)"
+    col_od1, col_od2 = st.columns(2)
+    origin_input = col_od1.text_input(
+        "🟢 ต้นทาง (ชื่อสถานที่ / พิกัด / หรือวางลิงก์เส้นทางเต็ม):",
+        value=st.session_state.origin_text,
+        placeholder="เช่น สุขุมวิท 85, เซ็นทรัลเวิลด์ (ว่างไว้ได้หากกด GPS ด้านบน)"
+    )
+    dest_input = col_od2.text_input(
+        "🔴 ปลายทาง (ชื่อสถานที่ / พิกัด / หรือลิงก์ Google Maps):",
+        value=st.session_state.dest_text,
+        placeholder="เช่น บ้านชาร์จหัวหิน 52, โกลเด้นบีช ประจวบฯ หรือ 12.568, 99.957"
     )
     c1, c2, c3, c4 = st.columns(4)
     battery_kwh = c1.number_input("แบตเตอรี่ (kWh)", value=59.93, step=1.0)
     start_soc = c2.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=80, step=5)
     wh_per_km = c3.number_input("กินไฟ (Wh/กม.)", value=165, step=5)
     search_radius = c4.selectbox("รัศมีค้นหาจุดชาร์จ (กม.)", [3, 5, 10, 15], index=1)
-    submitted_route = st.form_submit_button("🔍 คำนวณตามลิงก์เส้นทาง / ปลายทาง", use_container_width=True)
+    submitted_route = st.form_submit_button("🔍 คำนวณเส้นทางและค้นหาจุดชาร์จ", use_container_width=True)
 
 if submitted_route:
-    st.session_state.active_route_text = pasted_route.strip()
-    if st.session_state.active_route_text:
+    o_val = origin_input.strip()
+    d_val = dest_input.strip()
+    st.session_state.origin_text = o_val
+    st.session_state.dest_text = d_val
+
+    if o_val and d_val:
+        st.session_state.active_route_text = f"{o_val}\n{d_val}"
         st.session_state.active_mode = "route"
-    elif user_gps:
-        st.session_state.active_mode = "gps"
+    elif d_val:
+        st.session_state.active_route_text = d_val
+        st.session_state.active_mode = "route"
+    elif o_val:
+        st.session_state.active_route_text = o_val
+        st.session_state.active_mode = "route"
+    else:
+        st.session_state.active_route_text = ""
+        if user_gps:
+            st.session_state.active_mode = "gps"
 
 has_route_input = bool(st.session_state.active_route_text)
 
@@ -364,16 +389,18 @@ with ctrl_cols[0]:
         st.session_state.active_mode = "gps"
         st.rerun()
 with ctrl_cols[1]:
-    if st.button("🛣️ ใช้โหมดเส้นทางที่วาง", type="primary" if st.session_state.active_mode == "route" and has_route_input else "secondary", use_container_width=True, disabled=(not has_route_input)):
+    if st.button("🛣️ ใช้โหมดเส้นทางที่กรอก", type="primary" if st.session_state.active_mode == "route" and has_route_input else "secondary", use_container_width=True, disabled=(not has_route_input)):
         st.session_state.active_mode = "route"
         st.rerun()
 with ctrl_cols[2]:
-    if st.button("🔄 สลับเส้นทางไป-กลับ", use_container_width=True, disabled=(not has_route_input)):
+    if st.button("🔄 สลับต้นทาง ↔ ปลายทาง", use_container_width=True, disabled=(not has_route_input)):
         st.session_state.reverse_route = not st.session_state.reverse_route
         st.session_state.active_mode = "route"
         st.rerun()
 with ctrl_cols[3]:
-    if st.button("🗑️ ล้างเส้นทาง / รีเซ็ต", use_container_width=True):
+    if st.button("🗑️ ล้างค่า / รีเซ็ต", use_container_width=True):
+        st.session_state.origin_text = ""
+        st.session_state.dest_text = ""
         st.session_state.active_route_text = ""
         st.session_state.reverse_route = False
         if user_gps:
@@ -381,7 +408,7 @@ with ctrl_cols[3]:
         st.rerun()
 
 if not has_route_input and not user_gps:
-    st.info("👆 **กดปุ่มไอคอนเป้าเล็ง (GPS)** ข้างหัวข้อด้านบนเพื่อค้นหาสถานีชาร์จรอบตัวทันที หรือ **วางลิงก์เส้นทางจาก Google Maps** แล้วกดปุ่มคำนวณ")
+    st.info("👆 **พิมพ์ต้นทาง–ปลายทางด้านบน** แล้วกดปุ่มคำนวณ หรือ **กดปุ่มไอคอนเป้าเล็ง (GPS)** เพื่อค้นหาสถานีชาร์จรอบตัวทันที")
     st.stop()
 
 is_gps_only_mode = (st.session_state.active_mode == "gps" and bool(user_gps)) or (not has_route_input and bool(user_gps))
@@ -403,51 +430,24 @@ if is_gps_only_mode:
     folium.Circle(location=user_gps, radius=search_radius * 1000, color="#10b981", weight=1, fill=True, fill_opacity=0.08).add_to(m)
 
 else:
-    stops_list = parse_user_input(st.session_state.active_route_text)
+    stops_list = []
+    for raw_line in st.session_state.active_route_text.splitlines():
+        raw_line = raw_line.strip()
+        if not raw_line:
+            continue
+        parsed_line = parse_user_input(raw_line)
+        if parsed_line:
+            stops_list.extend(parsed_line)
 
     if len(stops_list) == 1:
         if user_gps:
             stops_list = [f"{user_gps[0]}, {user_gps[1]}", stops_list[0]]
-            st.caption("🧭 ตรวจพบจุดหมายปลายทางเดียว ระบบใช้ **ตำแหน่ง GPS ปัจจุบันของคุณ** เป็นจุดเริ่มต้นให้อัตโนมัติ")
+            st.caption("🧭 ระบบใช้ **ตำแหน่ง GPS ปัจจุบันของคุณ** เป็นต้นทางให้อัตโนมัติ")
         else:
-            st.warning("⚠️ ลิงก์นี้มีเพียงจุดหมายปลายทางเดียว กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบน หรือระบุจุดเริ่มต้นด้านล่าง:")
-            with st.form("fallback_origin_form"):
-                manual_origin = st.text_input("พิมพ์ชื่อจุดเริ่มต้น (เช่น สุขุมวิท 85, บางจาก):", placeholder="ระบุจุดเริ่มต้นการเดินทาง...")
-                if st.form_submit_button("🚗 คำนวณเส้นทางจากจุดเริ่มต้นนี้", use_container_width=True) and manual_origin.strip():
-                    st.session_state.active_route_text = f"{manual_origin.strip()}\n{stops_list[0]}"
-                    st.rerun()
+            st.warning("⚠️ กรุณากรอกช่อง **ต้นทาง** ด้านบน หรือกดปุ่ม **เป้าเล็ง GPS** ข้างหัวข้อเพื่อใช้ตำแหน่งปัจจุบันเป็นต้นทาง")
             st.stop()
     elif len(stops_list) < 1:
-        st.warning(
-            "⚠️ **ลิงก์สั้น `maps.app.goo.gl` จาก iPhone ถูก Google บล็อกการดึงพิกัดอัตโนมัติบนเซิร์ฟเวอร์**\n\n"
-            "📍 **วิธีดึงพิกัดแบบเร็ว (ไม่ต้องพิมพ์ชื่อ):** แตะเปิดลิงก์นั้นในแอป Google Maps → กดปุ่ม **เส้นทาง (Directions)** → คัดลอกลิงก์จากหน้าเส้นทางมาวาง "
-            f"{'หรือพิมพ์ชื่อ/พิกัดปลายทางด้านล่าง (ใช้ GPS ปัจจุบันเป็นจุดเริ่มต้นให้ทันที):' if user_gps else 'หรือกดปุ่ม **เป้าเล็ง GPS** ด้านบนแล้วพิมพ์ปลายทางด้านล่าง:'}"
-        )
-        with st.form("manual_dest_form"):
-            if user_gps:
-                m_orig = ""
-                m_dest = st.text_input(
-                    f"ชื่อสถานที่ หรือ พิกัดปลายทาง (เริ่มจาก GPS {user_gps[0]:.5f}, {user_gps[1]:.5f}):",
-                    placeholder="เช่น บ้านชาร์จหัวหิน 52 หรือ 12.5701, 99.9582"
-                )
-            else:
-                col_d1, col_d2 = st.columns(2)
-                m_orig = col_d1.text_input(
-                    "จุดเริ่มต้น:",
-                    placeholder="เช่น สุขุมวิท 85, บางจาก"
-                )
-                m_dest = col_d2.text_input(
-                    "ชื่อสถานที่ หรือ พิกัดปลายทาง:",
-                    placeholder="เช่น บ้านชาร์จหัวหิน 52 หรือ 12.5701, 99.9582"
-                )
-            if st.form_submit_button("🚀 คำนวณเส้นทางทันที", use_container_width=True) and m_dest.strip():
-                if user_gps:
-                    st.session_state.active_route_text = f"{user_gps[0]}, {user_gps[1]}\n{m_dest.strip()}"
-                elif m_orig.strip():
-                    st.session_state.active_route_text = f"{m_orig.strip()}\n{m_dest.strip()}"
-                else:
-                    st.session_state.active_route_text = m_dest.strip()
-                st.rerun()
+        st.warning("⚠️ ไม่พบชื่อสถานที่หรือพิกัดที่ค้นหาได้ กรุณาพิมพ์ชื่อสถานที่ (เช่น `สุขุมวิท 85`, `หัวหิน`) หรือวางตัวเลขพิกัด (เช่น `12.568, 99.957`)")
         st.stop()
 
     if st.session_state.reverse_route:
@@ -456,7 +456,7 @@ else:
     with st.spinner("กำลังแกะเส้นทาง ค้นหาสถานีชาร์จ และตรวจสอบประเภทหัวชาร์จ..."):
         resolved = [(i, txt, pt, m) for i, txt in enumerate(stops_list, 1) for pt, m in [search_longdo_place(txt, LONGDO_KEY)] if pt]
         if len(resolved) < 2:
-            st.error("❌ ค้นหาพิกัดได้ไม่ครบ 2 จุด กรุณาตรวจสอบลิงก์หรือชื่อสถานที่")
+            st.error("❌ ค้นหาพิกัดได้ไม่ครบ 2 จุด กรุณาตรวจสอบชื่อสถานที่หรือพิกัดที่กรอก")
             st.stop()
 
         path, dist_km, dur_sec = get_osrm_route(tuple(x[2] for x in resolved))
