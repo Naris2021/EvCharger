@@ -23,6 +23,9 @@ if not LONGDO_KEY:
     st.error("⚠️ กรุณาใส่ LONGDO_API_KEY ใน Streamlit Secrets ก่อนใช้งาน")
     st.stop()
 
+if "saved_gps" not in st.session_state:
+    st.session_state.saved_gps = None
+
 st.markdown("""
     <style>
         div[data-testid="stHorizontalBlock"]:has(.ev-inline-header) {
@@ -46,13 +49,20 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-h_col1, h_col2 = st.columns([1, 1])
+h_col1, h_col2, h_col3 = st.columns([1, 1, 1])
 with h_col1:
     st.markdown('<h3 class="ev-inline-header" style="margin:0; padding:0; font-size: 1.25rem; white-space:nowrap;">⚡ EV Thailand Route & Charger</h3>', unsafe_allow_html=True)
 with h_col2:
     loc = streamlit_geolocation() if HAS_GEO else None
 
-user_gps = (float(loc["latitude"]), float(loc["longitude"])) if loc and loc.get("latitude") else None
+if loc and loc.get("latitude") is not None and loc.get("longitude") is not None:
+    st.session_state.saved_gps = (float(loc["latitude"]), float(loc["longitude"]))
+
+user_gps = st.session_state.saved_gps
+
+with h_col3:
+    if user_gps:
+        st.caption(f"🟢 GPS: {user_gps[0]:.4f}, {user_gps[1]:.4f}")
 
 def haversine_km(lat1, lon1, lat2, lon2):
     r = 6371.0
@@ -175,7 +185,7 @@ def get_ocm_specs(path_tuple, radius_km, ocm_key):
                 clat, clng = addr.get("Latitude"), addr.get("Longitude")
                 conns = item.get("Connections", [])
                 if clat and clng and conns:
-                    texts = [f"{c.get('ConnectionType', {}).get('Title', '')} ({c.get('PowerKW')} kW)" if c.get("PowerKW") else c.get("ConnectionType", {}).get("Title", "") for c in conns if c.get("ConnectionType", {}).get("Title")]
+                    texts = [f"{c.get('ConnectionType', {}).get('Title', '')} ({c.get('PowerKW')} kW)" if c.get("PowerKW") else c.get("ConnectionType", {}).get('Title', '') for c in conns if c.get("ConnectionType", {}).get("Title")]
                     if texts:
                         specs.append((clat, clng, "⚡ " + ", ".join(sorted(set(texts)))))
         except Exception:
@@ -213,8 +223,15 @@ def search_ev_chargers(path_tuple, radius_km, api_key, ocm_key):
                 pass
     return results
 
+if "pasted_route_val" not in st.session_state:
+    st.session_state.pasted_route_val = ""
+
 with st.form("longdo_ev_form"):
-    pasted_route = st.text_input("วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือรายชื่อจุดแวะจาก Google Maps (ว่างไว้ได้หากกดค้นหาจาก GPS):", value="", placeholder="แตะค้างแล้วกดวางลิงก์ https://goo.gl... หรือกดปุ่มเป้าเล็ง GPS ด้านบน")
+    pasted_route = st.text_input(
+        "วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือรายชื่อจุดแวะจาก Google Maps (ว่างไว้ได้หากกดค้นหาจาก GPS):",
+        key="pasted_route_val",
+        placeholder="แตะค้างแล้วกดวางลิงก์ https://goo.gl... หรือกดปุ่มเป้าเล็ง GPS ด้านบน"
+    )
     c1, c2, c3, c4 = st.columns(4)
     battery_kwh = c1.number_input("แบตเตอรี่ (kWh)", value=59.93, step=1.0)
     start_soc = c2.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=80, step=5)
@@ -224,11 +241,26 @@ with st.form("longdo_ev_form"):
 
 has_route_input = bool(pasted_route.strip())
 
+if has_route_input and user_gps:
+    col_mode1, col_mode2 = st.columns([2.5, 1])
+    with col_mode1:
+        search_mode = st.radio(
+            "โหมดการค้นหาและแสดงผล:",
+            ["🛣️ ตามเส้นทางที่วางไว้ (เรียงสถานีตามระยะใกล้ GPS)", "📍 ค้นหารอบตำแหน่ง GPS ปัจจุบันเท่านั้น"],
+            horizontal=True
+        )
+    with col_mode2:
+        if st.button("🗑️ ล้างลิงก์เส้นทาง", use_container_width=True):
+            st.session_state.pasted_route_val = ""
+            st.rerun()
+else:
+    search_mode = "📍 ค้นหารอบตำแหน่ง GPS ปัจจุบันเท่านั้น" if user_gps else "🛣️ ตามเส้นทางที่วางไว้"
+
 if not has_route_input and not user_gps:
     st.info("👆 **กดปุ่มไอคอนเป้าเล็ง (GPS)** ข้างหัวข้อด้านบนเพื่อค้นหาสถานีชาร์จรอบตัวทันที หรือ **วางลิงก์เส้นทางจาก Google Maps** แล้วกดค้นหา")
     st.stop()
 
-is_gps_only_mode = (not has_route_input) and bool(user_gps)
+is_gps_only_mode = (search_mode == "📍 ค้นหารอบตำแหน่ง GPS ปัจจุบันเท่านั้น") and bool(user_gps)
 resolved = []
 path = []
 dist_km, dur_sec = 0.0, 0.0
