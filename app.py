@@ -203,31 +203,58 @@ st_folium(m, use_container_width=True, height=500)
 
 if rows:
     st.subheader("⚡ รายชื่อสถานีชาร์จและประเภทหัวชาร์จตามแนวเส้นทาง")
-    st.dataframe(rows, column_config={"นำทาง": st.column_config.LinkColumn("นำทาง", display_text="เปิด Google Maps")}, use_container_width=True, hide_index=True)
+    
+    # เพิ่มตัวเลือกกรองประเภทหัวชาร์จ
+    conn_filter = st.radio(
+        "กรองตามประเภทหัวชาร์จ:",
+        ["ทั้งหมด", "⚡ เฉพาะ DC Fast Charge (CCS2)", "🔌 เฉพาะ AC Charger (Type 2)"],
+        horizontal=True
+    )
+    
+    if conn_filter == "⚡ เฉพาะ DC Fast Charge (CCS2)":
+        filtered_chargers = [c for c in chargers if "DC" in c["connector"] or "CCS" in c["connector"]]
+        filtered_rows = [r for r in rows if "DC" in r["ประเภทหัวชาร์จ / กำลังไฟ"] or "CCS" in r["ประเภทหัวชาร์จ / กำลังไฟ"]]
+    elif conn_filter == "🔌 เฉพาะ AC Charger (Type 2)":
+        filtered_chargers = [c for c in chargers if "AC" in c["connector"] and "DC" not in c["connector"]]
+        filtered_rows = [r for r in rows if "AC" in r["ประเภทหัวชาร์จ / กำลังไฟ"] and "DC" not in r["ประเภทหัวชาร์จ / กำลังไฟ"]]
+    else:
+        filtered_chargers = chargers
+        filtered_rows = rows
+
+    if filtered_rows:
+        st.dataframe(
+            filtered_rows,
+            column_config={"นำทาง": st.column_config.LinkColumn("นำทาง", display_text="เปิด Google Maps")},
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.warning("ไม่พบสถานีชาร์จตามประเภทหัวชาร์จที่เลือกในรัศมีนี้")
+else:
+    filtered_chargers = []
 
 mid_lat, mid_lng = path[len(path)//2]
 gmaps_live = "https://" + "www.google" + f".com/maps/search/EV+charging+station/@{mid_lat},{mid_lng},11z"
 st.link_button("🔎 เช็กจุดชาร์จทั้งหมดในพื้นที่นี้บน Google Maps (อัปเดตเรียลไทม์)", gmaps_live, use_container_width=True)
+
 st.divider()
 st.subheader("🔋 เลือกสถานีชาร์จ & คำนวณเวลา/ค่าไฟ")
 
-# สร้างตัวเลือกสถานีชาร์จจากรายการที่พบตามเส้นทาง
-station_names = ["กำหนดค่าตู้ชาร์จเอง"] + [c["title"] for c in chargers]
+# ดึงรายชื่อสถานีตามประเภทหัวชาร์จที่กรองไว้มาให้เลือก
+station_names = ["กำหนดค่าตู้ชาร์จเอง"] + [c["title"] for c in filtered_chargers]
 selected_station = st.selectbox("📍 เลือกสถานีชาร์จที่จะแวะ (ดึงสเปกหัวชาร์จอัตโนมัติ):", station_names)
 
-# ตั้งค่าเริ่มต้นตามสถานีที่เลือก
 default_kw = 85.0
 default_rate = 7.5
 station_conn_display = "🔌 เลือกหัวชาร์จและกำลังไฟด้วยตนเอง"
 selected_nav_url = ""
 
 if selected_station != "กำหนดค่าตู้ชาร์จเอง":
-    st_data = next((c for c in chargers if c["title"] == selected_station), None)
+    st_data = next((c for c in filtered_chargers if c["title"] == selected_station), None)
     if st_data:
         station_conn_display = st_data["connector"]
-        selected_nav_url = f"https://google.com{st_data['lat']},{st_data['lng']}"
+        selected_nav_url = "https://" + "www.google" + f".com/maps/dir/?api=1&destination={st_data['lat']},{st_data['lng']}"
         
-        # ตรวจจับกำลังไฟ (kW) และเรตค่าไฟมาตรฐานตามค่ายในไทย
         kw_match = re.search(r'(\d+(?:\.\d+)?)\s*kW', station_conn_display, re.IGNORECASE)
         if kw_match:
             default_kw = float(kw_match.group(1))
@@ -235,14 +262,10 @@ if selected_station != "กำหนดค่าตู้ชาร์จเอ�
             default_kw = 7.4
             
         t_low = selected_station.lower()
-        if any(k in t_low for k in ["elex", "egat"]):
-            default_rate = 7.5
-        elif any(k in t_low for k in ["pluz", "ptt", "ปตท"]):
+        if any(k in t_low for k in ["elex", "egat", "pluz", "ptt", "ปตท", "igreen"]):
             default_rate = 7.5
         elif any(k in t_low for k in ["volta", "pea", "บางจาก"]):
             default_rate = 7.9
-        elif "igreen" in t_low:
-            default_rate = 7.5
 
 st.info(f"**ข้อมูลหัวชาร์จของสถานีที่เลือก:** {station_conn_display}")
 
@@ -255,7 +278,6 @@ rate_thb = cc4.number_input("ค่าไฟ (บาท/หน่วย)", min_v
 need_pct = max(0.0, target_soc - current_soc_input)
 need_kwh = (need_pct / 100.0) * battery_kwh
 
-# จำลองการรับไฟจริงของตัวรถ (Chery V23 รับ DC สูงสุด ~85 kW และ AC สูงสุด ~6.6-11 kW)
 actual_kw = min(charger_kw, 85.0) if charger_kw >= 25 else min(charger_kw, 7.4)
 charge_hours = need_kwh / (actual_kw * 0.90) if actual_kw > 0 else 0
 charge_mins = int(round(charge_hours * 60))
