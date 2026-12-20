@@ -20,15 +20,11 @@ except KeyError:
 
 st.subheader("⚡ EV Coastal Route & Charger Planner")
 
-DEFAULT_STOPS = """รีเจนท์โฮม 22 81/3 ซอย สุขุมวิท 85 แขวงบางจาก เขตพระโขนง กรุงเทพมหานคร 10260
-13.2046709, 99.9799758
-Panida's nails 66 ตำบล แหลมผักเบี้ย อำเภอ บ้านแหลม เพชรบุรี 76100
-พัก พิง ชิมแฟ W2HF+4PC 4033 ตำบล ปึกเตียน อำเภอท่ายาง เพชรบุรี 76130
-มาลีสังฆภัณฑ์ บางเก่า อำเภอชะอำ เพชรบุรี 76120
-119 ถนน คลองเทียน ต.ชะอำ อำเภอชะอำ เพชรบุรี 76120
-ร้านน้ำแข็งลุงอ้วน เลขที่ 1 ชะอำ อำเภอชะอำ เพชรบุรี 76120
-สถานีสูบน้ำเสียริมทะเล QXCG+82W ซอย ร่วมจิตร ตำบล ชะอำ อำเภอชะอำ เพชรบุรี 76120
-บ้านชาร์จรถไฟฟ้าหัวหิน 52 สถานีชาร์จ iGreen+ 2, 95 ถนนเพชรเกษม ตำบลหัวหิน อำเภอหัวหิน ประจวบคีรีขันธ์ 77110"""
+DEFAULT_STOPS = """โกลเด้นบีช บูทีค รีสอร์ท 113 Suanson Road ตำบล เกาะหลัก อำเภอเมืองประจวบคีรีขันธ์ ประจวบคีรีขันธ์ 77000
+โรงพยาบาลกองบิน กองบิน 5 กองบิน 5 ที่ 135 หมู่ 5 เกาะหลัก เมือง ประจวบคีรีขันธ์ 77000
+ข้าวต้มปลา ป้าน้อย 36 3167 ตำบลคลองวาฬ อำเภอเมืองประจวบคีรีขันธ์ ประจวบคีรีขันธ์ 77000
+หาดคลองวาฬ ประจวบคีรีขันธ์
+สถานีบริการน้ำมัน PT สาขาทับสะแก2 36, 2 หมู่ที่5, ตำบลทับสะแก อำเภอทับสะแก ประจวบคีรีขันธ์ 77130"""
 
 def clean_gmaps_lines(raw_text):
     stops = []
@@ -40,28 +36,53 @@ def clean_gmaps_lines(raw_text):
 
 @st.cache_data(ttl=86400)
 def geocode_stop(text):
+    # 1. ตรวจจับพิกัดตัวเลขตรงๆ (เช่น 11.8123, 99.7956)
     coord_match = re.search(r'(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)', text)
     if coord_match:
-        return (float(coord_match.group(1)), float(coord_match.group(2)))
+        return (float(coord_match.group(1)), float(coord_match.group(2))), "พิกัดตรง"
 
+    # ลบ Plus Code, รหัสไปรษณีย์ 5 หลัก, และเลขที่บ้าน
     cleaned = re.sub(r'[A-Z0-9]{4}\+[A-Z0-9]{2,3}', '', text)
-    cleaned = re.sub(r'เลขที่\s*\d+\/\d+|เลขที่\s*\d+|\d+\/\d+', '', cleaned).strip()
+    cleaned = re.sub(r'\b\d{5}\b', '', cleaned)
+    cleaned = re.sub(r'เลขที่\s*\d+\/\d+|เลขที่\s*\d+|\d+\/\d+|หมู่ที่?\s*\d+', '', cleaned).strip()
 
-    headers = {"User-Agent": "EvChargerRoutePlanner/1.0"}
+    # สร้างลำดับคำค้นหาจากละเอียดไปหยาบ เพื่อให้ Nominatim หาเจอแน่นอน
+    candidates = [cleaned]
+    
+    # ดึงระดับ ตำบล + อำเภอ + จังหวัด
+    tam_match = re.search(r'(แขวง|ตำบล|ต\.)\s*([^\s]+).*?(เขต|อำเภอ|อ\.|เมือง)\s*([^\s]+).*?(กรุงเทพมหานคร|ประจวบคีรีขันธ์|เพชรบุรี|สมุทรสงคราม|สมุทรสาคร)', cleaned)
+    if tam_match:
+        candidates.append(f"{tam_match.group(2)} {tam_match.group(4)} {tam_match.group(5)}")
+        candidates.append(f"{tam_match.group(4)} {tam_match.group(5)}")
+
+    # ดึงเฉพาะชื่ออำเภอ/ตำบลสำคัญที่รู้จักในประจวบฯ
+    for keyword in ["เกาะหลัก ประจวบคีรีขันธ์", "คลองวาฬ ประจวบคีรีขันธ์", "ทับสะแก ประจวบคีรีขันธ์", "หัวหิน ประจวบคีรีขันธ์", "ปราณบุรี ประจวบคีรีขันธ์", "สามร้อยยอด ประจวบคีรีขันธ์", "กุยบุรี ประจวบคีรีขันธ์", "บางสะพาน ประจวบคีรีขันธ์"]:
+        if keyword.split()[0] in cleaned:
+            candidates.append(keyword)
+
+    headers = {"User-Agent": "EvChargerRoutePlanner/2.0"}
     base_url = "https://" + "nominatim.openstreetmap.org/search"
 
-    for query in [cleaned, re.search(r'(แขวง|ตำบล|ต\.).*', cleaned).group(0) if re.search(r'(แขวง|ตำบล|ต\.).*', cleaned) else ""]:
-        if not query:
+    seen = set()
+    for query in candidates:
+        q = query.strip()
+        if not q or q in seen:
             continue
+        seen.add(q)
         try:
-            res = requests.get(base_url, params={"q": query, "format": "json", "countrycodes": "th", "limit": 1}, headers=headers, timeout=8)
+            res = requests.get(
+                base_url,
+                params={"q": q, "format": "json", "countrycodes": "th", "limit": 1},
+                headers=headers,
+                timeout=8
+            )
             data = res.json()
             if data:
-                return (float(data[0]["lat"]), float(data[0]["lon"]))
-            time.sleep(1)
+                return (float(data[0]["lat"]), float(data[0]["lon"])), q
+            time.sleep(0.8)
         except Exception:
             pass
-    return None
+    return None, None
 
 @st.cache_data(ttl=3600)
 def get_osrm_route(coords_tuple):
@@ -111,7 +132,7 @@ with st.expander("🗺️ รายการจุดแวะในเส้น
     with col1:
         battery_kwh = st.number_input("ขนาดแบตเตอรี่ (kWh)", value=59.93, step=1.0)
     with col2:
-        start_soc = st.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=100, step=5)
+        start_soc = st.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=80, step=5)
     with col3:
         wh_per_km = st.number_input("อัตราสิ้นเปลือง (Wh/กม.)", value=165, step=5)
 
@@ -119,7 +140,7 @@ with st.expander("🗺️ รายการจุดแวะในเส้น
     with col4:
         dc_only = st.checkbox("แสดงเฉพาะ DC Fast Charge", value=True)
     with col5:
-        search_radius = st.selectbox("รัศมีค้นหาจุดชาร์จ (กม.)", [2, 3, 5, 10], index=1)
+        search_radius = st.selectbox("รัศมีค้นหาจุดชาร์จ (กม.)", [2, 3, 5, 10], index=2)
 
 stops_list = clean_gmaps_lines(pasted_route)
 
@@ -129,13 +150,19 @@ if len(stops_list) < 2:
 
 with st.spinner("กำลังแปลงพิกัดและคำนวณเส้นทาง..."):
     resolved = []
+    failed_stops = []
     for idx, stop_text in enumerate(stops_list, 1):
-        pt = geocode_stop(stop_text)
+        pt, matched_q = geocode_stop(stop_text)
         if pt:
-            resolved.append((idx, stop_text, pt))
+            resolved.append((idx, stop_text, pt, matched_q))
+        else:
+            failed_stops.append(f"จุดที่ {idx}: {stop_text}")
+
+    if failed_stops:
+        st.info("ℹ️ จุดที่ไม่พบพิกัดชัดเจน (ข้ามอัตโนมัติ): " + " | ".join(failed_stops))
 
     if len(resolved) < 2:
-        st.error("❌ แปลงพิกัดได้ไม่ครบ 2 จุด กรุณาตรวจสอบชื่อสถานที่")
+        st.error("❌ แปลงพิกัดได้ไม่ครบ 2 จุด แนะนำให้คลิกขวาบน Google Maps เพื่อก๊อปปี้ตัวเลขพิกัด (เช่น 11.8123, 99.7956) มาวางแทนชื่อสถานที่ครับ")
         st.stop()
 
     coords_tuple = tuple(item[2] for item in resolved)
@@ -163,15 +190,15 @@ m3.metric("แบตคงเหลือปลายทาง", f"{remain_pct:.
 m4.metric("จุดชาร์จตามเส้นทาง", f"{len(chargers)} แห่ง")
 
 # สร้างแผนที่ Folium
-m = folium.Map(location=path[len(path)//2], zoom_start=9)
+m = folium.Map(location=path[len(path)//2], zoom_start=10)
 folium.PolyLine(path, color="#2563eb", weight=5, opacity=0.85).add_to(m)
 
 # ปักหมุดจุดแวะตามเส้นทาง
-for idx, name, pt in resolved:
+for idx, name, pt, matched_q in resolved:
     color = "blue" if idx == 1 else ("red" if idx == len(resolved) else "cadetblue")
     folium.Marker(
         location=pt,
-        popup=f"<b>จุดที่ {idx}:</b> {name}",
+        popup=f"<b>จุดที่ {idx}:</b> {name}<br><small>(พิกัดอ้างอิง: {matched_q})</small>",
         tooltip=f"จุดที่ {idx}",
         icon=folium.Icon(color=color, icon="info-sign")
     ).add_to(m)
@@ -222,7 +249,6 @@ for c in chargers:
 
 st_folium(m, use_container_width=True, height=520)
 
-# แสดงตารางรายชื่อสถานีชาร์จด้านล่างแผนที่ (กดเปิดนำทางบนมือถือได้ง่าย)
 if charger_rows:
     st.subheader("⚡ รายชื่อสถานีชาร์จตามแนวเส้นทาง")
     st.dataframe(
@@ -231,3 +257,5 @@ if charger_rows:
         use_container_width=True,
         hide_index=True
     )
+else:
+    st.info("ℹ️ ไม่พบสถานีชาร์จในฐานข้อมูล Open Charge Map ในรัศมีที่เลือก (ลองขยายรัศมีค้นหาเป็น 5–10 กม. หรือติ๊ก 'แสดงเฉพาะ DC Fast Charge' ออกเพื่อดูตู้ AC เพิ่มเติม)")
