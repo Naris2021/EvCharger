@@ -26,6 +26,18 @@ if not LONGDO_KEY:
 if "saved_gps" not in st.session_state:
     st.session_state.saved_gps = None
 
+if "active_route_text" not in st.session_state:
+    st.session_state.active_route_text = ""
+
+if "active_mode" not in st.session_state:
+    st.session_state.active_mode = "route"
+
+if "reverse_route" not in st.session_state:
+    st.session_state.reverse_route = False
+
+if "last_gps_raw" not in st.session_state:
+    st.session_state.last_gps_raw = None
+
 st.markdown("""
     <style>
         div[data-testid="stHorizontalBlock"]:has(.ev-inline-header) {
@@ -49,20 +61,26 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-h_col1, h_col2, h_col3 = st.columns([1, 1, 1])
+h_col1, h_col2, h_col3 = st.columns([1, 1, 1.5])
 with h_col1:
     st.markdown('<h3 class="ev-inline-header" style="margin:0; padding:0; font-size: 1.25rem; white-space:nowrap;">⚡ EV Thailand Route & Charger</h3>', unsafe_allow_html=True)
 with h_col2:
     loc = streamlit_geolocation() if HAS_GEO else None
 
 if loc and loc.get("latitude") is not None and loc.get("longitude") is not None:
-    st.session_state.saved_gps = (float(loc["latitude"]), float(loc["longitude"]))
+    new_gps = (round(float(loc["latitude"]), 6), round(float(loc["longitude"]), 6))
+    st.session_state.saved_gps = new_gps
+    if st.session_state.last_gps_raw != new_gps:
+        st.session_state.last_gps_raw = new_gps
+        st.session_state.active_mode = "gps"
 
 user_gps = st.session_state.saved_gps
 
 with h_col3:
     if user_gps:
-        st.caption(f"🟢 GPS: {user_gps[0]:.4f}, {user_gps[1]:.4f}")
+        st.caption(f"🟢 พิกัด GPS ล่าสุด: {user_gps[0]:.5f}, {user_gps[1]:.5f}")
+    else:
+        st.caption("⚪ ยังไม่ได้กดรับพิกัด GPS")
 
 def haversine_km(lat1, lon1, lat2, lon2):
     r = 6371.0
@@ -223,13 +241,10 @@ def search_ev_chargers(path_tuple, radius_km, api_key, ocm_key):
                 pass
     return results
 
-if "pasted_route_val" not in st.session_state:
-    st.session_state.pasted_route_val = ""
-
 with st.form("longdo_ev_form"):
     pasted_route = st.text_input(
-        "วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือรายชื่อจุดแวะจาก Google Maps (ว่างไว้ได้หากกดค้นหาจาก GPS):",
-        key="pasted_route_val",
+        "วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือรายชื่อจุดแวะจาก Google Maps:",
+        value=st.session_state.active_route_text,
         placeholder="แตะค้างแล้วกดวางลิงก์ https://goo.gl... หรือกดปุ่มเป้าเล็ง GPS ด้านบน"
     )
     c1, c2, c3, c4 = st.columns(4)
@@ -237,30 +252,45 @@ with st.form("longdo_ev_form"):
     start_soc = c2.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=80, step=5)
     wh_per_km = c3.number_input("กินไฟ (Wh/กม.)", value=165, step=5)
     search_radius = c4.selectbox("รัศมีค้นหาจุดชาร์จ (กม.)", [3, 5, 10, 15], index=1)
-    st.form_submit_button("🔍 คำนวณเส้นทางและค้นหาจุดชาร์จ", use_container_width=True)
+    submitted_route = st.form_submit_button("🔍 คำนวณตามลิงก์เส้นทาง", use_container_width=True)
 
-has_route_input = bool(pasted_route.strip())
+if submitted_route:
+    st.session_state.active_route_text = pasted_route.strip()
+    if st.session_state.active_route_text:
+        st.session_state.active_mode = "route"
+    elif user_gps:
+        st.session_state.active_mode = "gps"
 
-if has_route_input and user_gps:
-    col_mode1, col_mode2 = st.columns([2.5, 1])
-    with col_mode1:
-        search_mode = st.radio(
-            "โหมดการค้นหาและแสดงผล:",
-            ["🛣️ ตามเส้นทางที่วางไว้ (เรียงสถานีตามระยะใกล้ GPS)", "📍 ค้นหารอบตำแหน่ง GPS ปัจจุบันเท่านั้น"],
-            horizontal=True
-        )
-    with col_mode2:
-        if st.button("🗑️ ล้างลิงก์เส้นทาง", use_container_width=True):
-            st.session_state.pasted_route_val = ""
-            st.rerun()
-else:
-    search_mode = "📍 ค้นหารอบตำแหน่ง GPS ปัจจุบันเท่านั้น" if user_gps else "🛣️ ตามเส้นทางที่วางไว้"
+has_route_input = bool(st.session_state.active_route_text)
+
+# แถบปุ่มควบคุมสลับโหมดอิสระ (ทำงานได้ทั้ง 2 ทาง ไม่ว่าจะกดอะไรก่อนหรือหลัง)
+ctrl_cols = st.columns(4)
+with ctrl_cols[0]:
+    if st.button("📍 ใช้โหมด GPS รอบตัว", type="primary" if st.session_state.active_mode == "gps" else "secondary", use_container_width=True, disabled=(user_gps is None)):
+        st.session_state.active_mode = "gps"
+        st.rerun()
+with ctrl_cols[1]:
+    if st.button("🛣️ ใช้โหมดเส้นทางที่วาง", type="primary" if st.session_state.active_mode == "route" and has_route_input else "secondary", use_container_width=True, disabled=(not has_route_input)):
+        st.session_state.active_mode = "route"
+        st.rerun()
+with ctrl_cols[2]:
+    if st.button("🔄 สลับเส้นทางไป-กลับ", use_container_width=True, disabled=(not has_route_input)):
+        st.session_state.reverse_route = not st.session_state.reverse_route
+        st.session_state.active_mode = "route"
+        st.rerun()
+with ctrl_cols[3]:
+    if st.button("🗑️ ล้างเส้นทาง / รีเซ็ต", use_container_width=True):
+        st.session_state.active_route_text = ""
+        st.session_state.reverse_route = False
+        if user_gps:
+            st.session_state.active_mode = "gps"
+        st.rerun()
 
 if not has_route_input and not user_gps:
-    st.info("👆 **กดปุ่มไอคอนเป้าเล็ง (GPS)** ข้างหัวข้อด้านบนเพื่อค้นหาสถานีชาร์จรอบตัวทันที หรือ **วางลิงก์เส้นทางจาก Google Maps** แล้วกดค้นหา")
+    st.info("👆 **กดปุ่มไอคอนเป้าเล็ง (GPS)** ข้างหัวข้อด้านบนเพื่อค้นหาสถานีชาร์จรอบตัวทันที หรือ **วางลิงก์เส้นทางจาก Google Maps** แล้วกดปุ่มคำนวณ")
     st.stop()
 
-is_gps_only_mode = (search_mode == "📍 ค้นหารอบตำแหน่ง GPS ปัจจุบันเท่านั้น") and bool(user_gps)
+is_gps_only_mode = (st.session_state.active_mode == "gps" and bool(user_gps)) or (not has_route_input and bool(user_gps))
 resolved = []
 path = []
 dist_km, dur_sec = 0.0, 0.0
@@ -273,16 +303,19 @@ if is_gps_only_mode:
         chargers = sorted(chargers, key=lambda x: x["dist_from_gps"])
         remain_pct = float(start_soc)
 
-    st.success(f"📍 **พบสถานีชาร์จ EV รอบตำแหน่งปัจจุบัน ({user_gps[0]:.5f}, {user_gps[1]:.5f}) จำนวน {len(chargers)} แห่ง** (ในรัศมี {search_radius} กม.)")
+    st.success(f"📍 **โหมดค้นหารอบ GPS ปัจจุบัน ({user_gps[0]:.5f}, {user_gps[1]:.5f}):** พบสถานีชาร์จ **{len(chargers)} แห่ง** ในรัศมี {search_radius} กม.")
     m = folium.Map(location=user_gps, zoom_start=13)
     folium.Marker(location=user_gps, tooltip="📍 ตำแหน่งปัจจุบันของคุณ", icon=folium.Icon(color="green", icon="user")).add_to(m)
     folium.Circle(location=user_gps, radius=search_radius * 1000, color="#10b981", weight=1, fill=True, fill_opacity=0.08).add_to(m)
 
 else:
-    stops_list = parse_user_input(pasted_route)
+    stops_list = parse_user_input(st.session_state.active_route_text)
     if len(stops_list) < 2:
         st.warning("⚠️ ไม่พบจุดเริ่มต้นและปลายทางครบ 2 จุดในลิงก์นี้")
         st.stop()
+
+    if st.session_state.reverse_route:
+        stops_list = list(reversed(stops_list))
 
     with st.spinner("กำลังแกะเส้นทาง ค้นหาสถานีชาร์จ และตรวจสอบประเภทหัวชาร์จ..."):
         resolved = [(i, txt, pt, m) for i, txt in enumerate(stops_list, 1) for pt, m in [search_longdo_place(txt, LONGDO_KEY)] if pt]
@@ -301,6 +334,9 @@ else:
                 c["dist_from_gps"] = haversine_km(user_gps[0], user_gps[1], c["lat"], c["lng"])
             chargers = sorted(chargers, key=lambda x: x["dist_from_gps"])
 
+    dir_badge = "🔙 **โหมดเส้นทางขากลับ:**" if st.session_state.reverse_route else "🔜 **โหมดเส้นทางขาไป:**"
+    st.info(f"{dir_badge} {resolved[0][3]} ➡️ {resolved[-1][3]}")
+
     used_kwh = (dist_km * wh_per_km) / 1000.0
     remain_pct = max(0.0, start_soc - (used_kwh / battery_kwh) * 100.0)
     hrs, mins = int(dur_sec // 3600), int((dur_sec % 3600) // 60)
@@ -312,7 +348,7 @@ else:
     m4.metric("จุดชาร์จที่พบ", f"{len(chargers)} แห่ง")
 
     m = folium.Map(location=path[len(path)//2], zoom_start=10)
-    folium.PolyLine(path, color="#2563eb", weight=5, opacity=0.85).add_to(m)
+    folium.PolyLine(path, color="#7c3aed" if st.session_state.reverse_route else "#2563eb", weight=5, opacity=0.85).add_to(m)
 
     if user_gps:
         folium.Marker(location=user_gps, tooltip="📍 ตำแหน่งปัจจุบันของคุณ", icon=folium.Icon(color="green", icon="user")).add_to(m)
