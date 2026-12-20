@@ -1,7 +1,6 @@
 import streamlit as st
 import streamlit.components.v1 as components
 
-# ตั้งค่าหน้าเว็บให้รองรับมือถือและเต็มจอ
 st.set_page_config(
     page_title="EV Route & Charger Finder",
     page_icon="⚡",
@@ -9,15 +8,12 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# ดึง API Key จาก Streamlit Secrets (ปลอดภัย ไม่โชว์ในโค้ดสาธารณะ)
 try:
-    GOOGLE_MAPS_API_KEY = st.secrets["GOOGLE_MAPS_API_KEY"]
     OCM_API_KEY = st.secrets["OCM_API_KEY"]
 except KeyError:
-    st.error("⚠️ กรุณาตั้งค่า GOOGLE_MAPS_API_KEY และ OCM_API_KEY ใน Streamlit Secrets ก่อนใช้งาน")
+    st.error("⚠️ กรุณาตั้งค่า OCM_API_KEY ใน Streamlit Secrets ก่อนใช้งาน")
     st.stop()
 
-# ซ่อนเมนูส่วนเกินของ Streamlit เพื่อให้ดูเหมือนแอปบนมือถือ
 st.markdown("""
     <style>
         .block-container { padding-top: 1rem; padding-bottom: 0rem; padding-left: 0.5rem; padding-right: 0.5rem; }
@@ -28,7 +24,6 @@ st.markdown("""
 
 st.subheader("⚡ EV Route & Charger Planner")
 
-# ส่วนกรอกข้อมูลเส้นทาง (จัดเรียงให้กดง่ายบนมือถือ)
 with st.expander("🔍 ค้นหาเส้นทางและตั้งค่าจุดชาร์จ", expanded=True):
     col1, col2 = st.columns(2)
     with col1:
@@ -42,103 +37,134 @@ with st.expander("🔍 ค้นหาเส้นทางและตั้ง
     with col4:
         search_radius = st.selectbox("รัศมีค้นหาจากเส้นทาง (กม.)", [2, 3, 5, 10], index=1)
 
-# โค้ด HTML/JS สำหรับแสดง Google Maps และดึงข้อมูล Open Charge Map
 map_html = f"""
 <!DOCTYPE html>
 <html>
 <head>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="https://unpkg.com" />
+  <script src="https://unpkg.com"></script>
   <style>
     body {{ margin: 0; padding: 0; font-family: sans-serif; }}
     #status {{ background: #0f172a; color: #f8fafc; padding: 10px 14px; font-size: 13px; border-radius: 8px 8px 0 0; }}
-    #map {{ height: 68vh; width: 100%; border-radius: 0 0 8px 8px; }}
-    .info-box {{ color: #0f172a; font-size: 13px; line-height: 1.5; max-width: 230px; }}
+    #map {{ height: 68vh; width: 100%; border-radius: 0 0 8px 8px; z-index: 1; }}
+    .info-box {{ color: #0f172a; font-size: 13px; line-height: 1.5; max-width: 220px; }}
     .nav-btn {{ display: block; text-align: center; margin-top: 8px; padding: 8px; background: #2563eb; color: white; text-decoration: none; border-radius: 6px; font-weight: bold; }}
   </style>
 </head>
 <body>
 
-<div id="status">กำลังโหลดแผนที่และคำนวณเส้นทาง...</div>
+<div id="status">กำลังโหลดแผนที่และค้นหาพิกัด...</div>
 <div id="map"></div>
 
 <script>
   const OCM_API_KEY = "{OCM_API_KEY}";
-  const ORIGIN = "{origin}";
-  const DESTINATION = "{destination}";
+  const ORIGIN_TEXT = "{origin}";
+  const DEST_TEXT = "{destination}";
   const DC_ONLY = {"true" if dc_only else "false"};
   const RADIUS_KM = {search_radius};
 
-  let map, directionsService, directionsRenderer;
+  const map = L.map('map').setView([13.7563, 100.5018], 7);
+  L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+    attribution: '&copy; OpenStreetMap contributors'
+  }}).addTo(map);
 
-  function initMap() {{
-    map = new google.maps.Map(document.getElementById("map"), {{
-      center: {{ lat: 13.7563, lng: 100.5018 }},
-      zoom: 8,
-      mapTypeControl: false,
-      fullscreenControl: true
-    }});
-    directionsService = new google.maps.DirectionsService();
-    directionsRenderer = new google.maps.DirectionsRenderer({{ map: map }});
-
-    calculateRoute();
+  async function geocode(place) {{
+    const url = `https://openstreetmap.org{{encodeURIComponent(place)}}&countrycodes=th&limit=1`;
+    const res = await fetch(url);
+    const data = await res.json();
+    if (data && data.length > 0) {{
+      return {{ lat: parseFloat(data[0].lat), lon: parseFloat(data[0].lon) }};
+    }}
+    return null;
   }}
 
-  function calculateRoute() {{
+  async function runPlanner() {{
     const statusEl = document.getElementById("status");
-    if (!ORIGIN || !DESTINATION) {{
-      statusEl.innerText = "กรุณากรอกจุดเริ่มต้นและจุดหมายปลายทาง";
+    if (!ORIGIN_TEXT || !DEST_TEXT) {{
+      statusEl.innerText = "กรุณากรอกจุดเริ่มต้นและปลายทาง";
       return;
     }}
 
-    directionsService.route(
-      {{ origin: ORIGIN, destination: DESTINATION, travelMode: google.maps.TravelMode.DRIVING }},
-      (response, status) => {{
-        if (status === "OK") {{
-          directionsRenderer.setDirections(response);
-          const route = response.routes[0];
-          const distanceKm = (route.legs[0].distance.value / 1000).toFixed(1);
-          const durationText = route.legs[0].duration.text;
-          statusEl.innerText = `🛣️ ระยะทาง: ${{distanceKm}} กม. (${{durationText}}) | กำลังค้นหาจุดชาร์จ...`;
-          
-          findChargers(route.overview_path, distanceKm, durationText);
-        }} else {{
-          statusEl.innerText = "❌ ไม่พบเส้นทาง: " + status;
-        }}
+    try {{
+      const start = await geocode(ORIGIN_TEXT);
+      const end = await geocode(DEST_TEXT);
+
+      if (!start || !end) {{
+        statusEl.innerText = "❌ ไม่พบชื่อสถานที่ ลองระบุชื่อจังหวัดหรืออำเภอให้ชัดเจนขึ้น";
+        return;
       }}
-    );
+
+      L.marker([start.lat, start.lon]).addTo(map).bindPopup("<b>จุดเริ่มต้น:</b> " + ORIGIN_TEXT);
+      L.marker([end.lat, end.lon]).addTo(map).bindPopup("<b>ปลายทาง:</b> " + DEST_TEXT);
+
+      statusEl.innerText = "กำลังคำนวณเส้นทาง...";
+      const routeUrl = `https://project-osrm.org{{start.lon}},${{start.lat}};${{end.lon}},${{end.lat}}?overview=full&geometries=geojson`;
+      const routeRes = await fetch(routeUrl);
+      const routeData = await routeRes.json();
+
+      if (!routeData.routes || routeData.routes.length === 0) {{
+        statusEl.innerText = "❌ ไม่สามารถคำนวณเส้นทางได้";
+        return;
+      }}
+
+      const route = routeData.routes[0];
+      const coords = route.geometry.coordinates.map(c => [c[1], c[0]]);
+      const distanceKm = (route.distance / 1000).toFixed(1);
+      const durationHrs = Math.floor(route.duration / 3600);
+      const durationMins = Math.round((route.duration % 3600) / 60);
+      const timeText = durationHrs > 0 ? `${{durationHrs}} ชม. ${{durationMins}} นาที` : `${{durationMins}} นาที`;
+
+      const polyline = L.polyline(coords, {{ color: '#2563eb', weight: 5 }}).addTo(map);
+      map.fitBounds(polyline.getBounds(), {{ padding: [30, 30] }});
+
+      statusEl.innerText = `🛣️ ${{distanceKm}} กม. (${{timeText}}) | กำลังค้นหาจุดชาร์จ...`;
+      await findChargers(coords, distanceKm, timeText);
+
+    }} catch (err) {{
+      statusEl.innerText = "❌ เกิดข้อผิดพลาดในการเชื่อมต่อ";
+      console.error(err);
+    }}
   }}
 
-  async function findChargers(path, distanceKm, durationText) {{
+  async function findChargers(coords, distanceKm, timeText) {{
     const levelParam = DC_ONLY ? "&levelid=3" : "";
-    const step = Math.max(1, Math.floor(path.length / 15));
-    const samplePoints = path.filter((_, index) => index % step === 0);
+    const step = Math.max(1, Math.floor(coords.length / 15));
+    const samplePoints = coords.filter((_, index) => index % step === 0);
     const addedIds = new Set();
 
-    for (const point of samplePoints) {{
-      const url = `https://openchargemap.io{{point.lat()}}&longitude=${{point.lng()}}&distance=${{RADIUS_KM}}&distanceunit=KM&maxresults=15${{levelParam}}&key=${{OCM_API_KEY}}`;
-      
+    const greenIcon = new L.Icon({{
+      iconUrl: 'https://githubusercontent.com',
+      shadowUrl: 'https://cloudflare.com',
+      iconSize:,
+      iconAnchor:,
+      popupAnchor: [1, -34],
+      shadowSize: [41, 41]
+    }});
+
+    for (const pt of samplePoints) {{
+      const url = `https://openchargemap.io{{pt[0]}}&longitude=${{pt[1]}}&distance=${{RADIUS_KM}}&distanceunit=KM&maxresults=15${{levelParam}}&key=${{OCM_API_KEY}}`;
       try {{
         const res = await fetch(url);
         const chargers = await res.json();
-
         chargers.forEach(c => {{
           if (!addedIds.has(c.ID)) {{
             addedIds.add(c.ID);
-            addMarker(c);
+            addChargerMarker(c, greenIcon);
           }}
         }});
       }} catch (err) {{
-        console.error("OCM Error:", err);
+        console.error(err);
       }}
     }}
-    document.getElementById("status").innerText = `🛣️ ${{distanceKm}} กม. (${{durationText}}) | ⚡ พบ ${{addedIds.size}} สถานีชาร์จ`;
+    document.getElementById("status").innerText = `🛣️ ${{distanceKm}} กม. (${{timeText}}) | ⚡ พบ ${{addedIds.size}} สถานีชาร์จ`;
   }}
 
-  function addMarker(charger) {{
+  function addChargerMarker(charger, icon) {{
     const lat = charger.AddressInfo.Latitude;
     const lng = charger.AddressInfo.Longitude;
     const title = charger.AddressInfo.Title;
-    
+
     let maxKw = 0;
     let connTypes = [];
     if (charger.Connections) {{
@@ -151,35 +177,23 @@ map_html = f"""
     const uniqueConns = [...new Set(connTypes)].join(", ") || "ไม่ระบุหัวชาร์จ";
     const gmapsUrl = `https://google.com{{lat}},${{lng}}`;
 
-    const marker = new google.maps.Marker({{
-      position: {{ lat, lng }},
-      map: map,
-      title: `${{title}} (${{powerText}})`,
-      icon: maxKw >= 50 
-        ? "https://google.com" 
-        : "https://google.com"
-    }});
+    const popupHtml = `
+      <div class="info-box">
+        <strong>${{title}}</strong><br>
+        ⚡ กำลังไฟ: <b>${{powerText}}</b><br>
+        🔌 หัวชาร์จ: ${{uniqueConns}}<br>
+        📡 สถานะ: ${{charger.StatusType?.Title || "เปิดใช้งาน"}}<br>
+        <a href="${{gmapsUrl}}" target="_blank" class="nav-btn">เปิดนำทางใน Google Maps</a>
+      </div>
+    `;
 
-    const infoWindow = new google.maps.InfoWindow({{
-      content: `
-        <div class="info-box">
-          <strong>${{title}}</strong><br>
-          ⚡ กำลังไฟ: <b>${{powerText}}</b><br>
-          🔌 หัวชาร์จ: ${{uniqueConns}}<br>
-          📡 สถานะ: ${{charger.StatusType?.Title || "เปิดใช้งาน"}}<br>
-          <a href="${{gmapsUrl}}" target="_blank" class="nav-btn">เปิดนำทางใน Google Maps</a>
-        </div>
-      `
-    }});
-
-    marker.addListener("click", () => infoWindow.open(map, marker));
+    L.marker([lat, lng], {{ icon: icon }}).addTo(map).bindPopup(popupHtml);
   }}
-</script>
 
-<script async defer src="https://googleapis.com{GOOGLE_MAPS_API_KEY}&callback=initMap"></script>
+  runPlanner();
+</script>
 </body>
 </html>
 """
 
-# แสดงผลแผนที่ใน Streamlit
 components.html(map_html, height=620)
