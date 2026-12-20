@@ -122,7 +122,7 @@ map_html = f"""
       await findChargers(coords, distanceKm, timeText);
 
     }} catch (err) {{
-      statusEl.innerText = "❌ เกิดข้อผิดพลาดในการเชื่อมต่อ";
+      statusEl.innerText = "❌ เกิดข้อผิดพลาดในการเชื่อมต่อ: " + err.message;
       console.error(err);
     }}
   }}
