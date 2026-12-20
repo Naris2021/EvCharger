@@ -38,7 +38,7 @@ def geocode_stop(text):
         candidates.append(f"{tam_match.group(2)} {tam_match.group(4)}")
         candidates.append(f"{tam_match.group(4)}")
 
-    headers = {"User-Agent": "EvAutoCharger/6.0"}
+    headers = {"User-Agent": "EvAutoCharger/7.0"}
     base_url = "https://" + "nominatim.openstreetmap.org/search"
 
     for q in dict.fromkeys(candidates):
@@ -136,7 +136,8 @@ def auto_discover_chargers(path_tuple, radius_km, dc_only, ocm_key):
                     if not clat or not clng or is_duplicate(clat, clng):
                         continue
                     seen_coords.append((clat, clng))
-                    max_kw = max([c.get("PowerKW") or 0 for c in item.get("Connections", [])] or)
+                    kw_list = [c.get("PowerKW") or 0 for c in item.get("Connections", [])]
+                    max_kw = max(kw_list, default=0)
                     results.append({
                         "title": addr.get("Title", "สถานีชาร์จ EV"),
                         "lat": clat,
