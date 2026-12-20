@@ -15,7 +15,6 @@ if not LONGDO_KEY:
 st.subheader("⚡ EV Thailand Route & Charger")
 
 def extract_from_gmaps_link(url):
-    """ขยายลิงก์สั้น maps.app.goo.gl และดึงพิกัด/ชื่อจุดแวะทั้งหมดจากลิงก์ Google Maps"""
     url = url.strip()
     if "goo.gl" in url:
         try:
@@ -26,13 +25,11 @@ def extract_from_gmaps_link(url):
             pass
 
     items = []
-    # 1. ดึงพิกัดจากพารามิเตอร์ !1d(lng)!2d(lat) ที่ฝังในเส้นทาง
     data_coords = re.findall(r'!1d(-?\d+\.\d+)!2d(-?\d+\.\d+)', url)
     if data_coords:
         for lng, lat in data_coords:
             items.append(f"{lat}, {lng}")
 
-    # 2. ดึงพิกัดหรือชื่อสถานที่ที่อยู่หลัง /dir/
     if not items and "/dir/" in url:
         dir_part = url.split("/dir/")[1].split("/@")[0].split("/data=")[0]
         for part in dir_part.split("/"):
@@ -40,7 +37,6 @@ def extract_from_gmaps_link(url):
             if decoded and len(decoded) > 1:
                 items.append(decoded)
 
-    # 3. สำรอง: ดึงพิกัด @lat,lng กรณีลิงก์มีจุดเดียว
     if len(items) < 2:
         at_coords = re.findall(r'@(-?\d+\.\d+),(-?\d+\.\d+)', url)
         for lat, lng in at_coords:
@@ -50,7 +46,7 @@ def extract_from_gmaps_link(url):
 
 def parse_user_input(raw_text):
     raw_text = raw_text.strip()
-    if raw_text.startswith("http") and ("https://google.com" in raw_text or "goo.gl" in raw_text):
+    if raw_text.startswith("http") and ("google." in raw_text or "goo.gl" in raw_text):
         return extract_from_gmaps_link(raw_text)
     
     stops = []
@@ -105,17 +101,21 @@ def search_ev_chargers_longdo(path_tuple, radius_km, api_key):
                     pid = item.get("id") or item.get("name")
                     if pid and pid not in seen_ids:
                         seen_ids.add(pid)
-                        results.append({"title": item.get("name", "สถานีชาร์จ EV"), "lat": float(item["lat"]), "lng": float(item["lon"]), "address": item.get("address", "")})
+                        results.append({
+                            "title": item.get("name", "สถานีชาร์จ EV"),
+                            "lat": float(item["lat"]),
+                            "lng": float(item["lon"]),
+                            "address": item.get("address", "")
+                        })
             except Exception:
                 pass
     return results
 
 with st.form("longdo_ev_form"):
-    pasted_route = st.text_area(
-        "วางลิงก์แชร์ (maps.app.goo.gl) หรือ ก๊อปปี้รายชื่อจุดแวะจาก Google Maps:",
+    pasted_route = st.text_input(
+        "วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือรายชื่อจุดแวะจาก Google Maps:",
         value="",
-        placeholder="วางลิงก์ https://maps.app.goo.gl/... หรือรายชื่อจุดแวะบรรทัดละ 1 จุด...",
-        height=130
+        placeholder="แตะค้างแล้วกดวางลิงก์ https://goo.gl..."
     )
     c1, c2, c3, c4 = st.columns(4)
     battery_kwh = c1.number_input("แบตเตอรี่ (kWh)", value=59.93, step=1.0)
@@ -125,7 +125,7 @@ with st.form("longdo_ev_form"):
     st.form_submit_button("🔍 คำนวณเส้นทางและค้นหาจุดชาร์จ", use_container_width=True)
 
 if not pasted_route.strip():
-    st.info("👆 วางลิงก์จาก Google Maps หรือรายชื่อจุดแวะด้านบน แล้วกดปุ่ม **คำนวณเส้นทางและค้นหาจุดชาร์จ**")
+    st.info("👆 วางลิงก์จาก Google Maps ด้านบน แล้วกดปุ่ม **คำนวณเส้นทางและค้นหาจุดชาร์จ**")
     st.stop()
 
 stops_list = parse_user_input(pasted_route)
