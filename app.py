@@ -5,7 +5,12 @@ import requests
 import folium
 import streamlit as st
 from streamlit_folium import st_folium
-from streamlit_geolocation import streamlit_geolocation
+
+try:
+    from streamlit_geolocation import streamlit_geolocation
+    HAS_GEO = True
+except ImportError:
+    HAS_GEO = False
 
 st.set_page_config(page_title="EV Thailand Route & Charger", page_icon="⚡", layout="wide")
 
@@ -16,13 +21,17 @@ if not LONGDO_KEY:
     st.error("⚠️ กรุณาใส่ LONGDO_API_KEY ใน Streamlit Secrets ก่อนใช้งาน")
     st.stop()
 
-st.subheader("⚡ EV Thailand Route & Charger")
+# จัดหัวข้อเว็บและปุ่ม GPS เล็กๆ ให้อยู่บรรทัดเดียวกัน
+head_col1, head_col2 = st.columns([5, 1])
+with head_col1:
+    st.subheader("⚡ EV Thailand Route & Charger")
+with head_col2:
+    loc = streamlit_geolocation() if HAS_GEO else None
 
-st.markdown("**📍 ตำแหน่ง GPS ปัจจุบัน (กดไอคอนเป้าเล็งเพื่ออัปเดตตำแหน่งรถ):**")
-loc = streamlit_geolocation()
 user_gps = (loc["latitude"], loc["longitude"]) if loc and loc.get("latitude") else None
 if user_gps:
-    st.caption(f"✅ พิกัดปัจจุบัน: `{user_gps[0]:.5f}, {user_gps[1]:.5f}`")
+    st.caption(f"📍 พิกัดปัจจุบัน: `{user_gps[0]:.5f}, {user_gps[1]:.5f}`")
+
 
 def extract_from_gmaps_link(url):
     url = url.strip()
