@@ -104,6 +104,7 @@ def search_longdo_place(text, api_key):
         except Exception:
             pass
     return None, None
+
 @st.cache_data(ttl=3600)
 def get_osrm_route(coords_tuple):
     osrm_coords = ";".join([f"{lon},{lat}" for lat, lon in coords_tuple])
@@ -178,6 +179,7 @@ def search_ev_chargers(path_tuple, radius_km, api_key, ocm_key):
             except Exception:
                 pass
     return results
+
 with st.form("longdo_ev_form"):
     pasted_route = st.text_input("วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือรายชื่อจุดแวะจาก Google Maps:", value="", placeholder="แตะค้างแล้วกดวางลิงก์ https://goo.gl...")
     c1, c2, c3, c4 = st.columns(4)
@@ -268,68 +270,92 @@ st.link_button("🔎 เช็กจุดชาร์จทั้งหมด�
 st.divider()
 st.subheader("🔋 เลือกสถานีชาร์จ & คำนวณเส้นทางจากจุดปัจจุบัน/ค่าไฟ")
 
-tz_bkk = timezone(timedelta(hours=7))
-arrival_dt = datetime.now(tz_bkk) + timedelta(seconds=dur_sec)
-is_weekend = arrival_dt.weekday() >= 5
-is_off_peak_time = (arrival_dt.hour >= 22 or arrival_dt.hour < 9) or is_weekend
-auto_period = "🌙 Off-Peak" if is_off_peak_time else "☀️ On-Peak"
-
-time_mode = st.radio(f"ช่วงเวลาชาร์จ (ประเมินอัตโนมัติเป็น {auto_period}):", ["อัตโนมัติตามเวลาถึง", "☀️ On-Peak (กลางวัน จ.-ศ.)", "🌙 Off-Peak (กลางคืน / วันหยุด)"], horizontal=True)
-use_off_peak = is_off_peak_time if time_mode == "อัตโนมัติตามเวลาถึง" else ("Off-Peak" in time_mode)
-
 station_names = ["กำหนดค่าตู้ชาร์จเอง"] + [c["title"] for c in filtered_chargers]
 selected_station = st.selectbox("📍 เลือกสถานีชาร์จที่จะแวะ:", station_names)
 
-default_kw = 85.0
-default_rate = 5.9 if use_off_peak else 7.5
-station_conn_display = "🔌 เลือกหัวชาร์จและกำลังไฟด้วยตนเอง"
-selected_nav_url = ""
-st_data = None
-
-if selected_station != "กำหนดค่าตู้ชาร์จเอง":
-    st_data = next((c for c in filtered_chargers if c["title"] == selected_station), None)
-    if st_data:
-        station_conn_display = st_data["connector"]
-        selected_nav_url = f"{nav_prefix}{st_data['lat']},{st_data['lng']}"
-        kw_match = re.search(r'(\d+(?:\.\d+)?)\s*kW', station_conn_display, re.IGNORECASE)
-        if kw_match:
-            default_kw = float(kw_match.group(1))
-        elif "AC" in station_conn_display:
-            default_kw = 7.4
-        t_low = selected_station.lower()
-        if any(k in t_low for k in ["elex", "egat", "igreen"]):
-            default_rate = 7.5
-        elif any(k in t_low for k in ["pluz", "ptt", "ปตท"]):
-            default_rate = 5.9 if use_off_peak else 7.5
-        elif any(k in t_low for k in ["volta", "pea", "บางจาก"]):
-            default_rate = 5.5 if use_off_peak else 7.9
-
-st.info(f"**ข้อมูลหัวชาร์จ:** {station_conn_display}")
-
+st_data = next((c for c in filtered_chargers if c["title"] == selected_station), None) if selected_station != "กำหนดค่าตู้ชาร์จเอง" else None
 est_soc_at_station = max(1, int(round(remain_pct)))
+travel_sec_to_station = dur_sec
+selected_nav_url = ""
 
-if st_data and user_gps:
-    sub_path, sub_dist, sub_dur = get_osrm_route((user_gps, (st_data["lat"], st_data["lng"])))
-    if sub_path:
-        sub_used_kwh = (sub_dist * wh_per_km) / 1000.0
-        sub_used_pct = (sub_used_kwh / battery_kwh) * 100.0
-        est_soc_at_station = max(1, int(round(start_soc - sub_used_pct)))
-        sub_mins = int(round(sub_dur / 60))
-        st.success(f"🧭 **จากตำแหน่ง GPS ปัจจุบัน → {selected_station}:** ระยะทาง **{sub_dist:.1f} กม.** (~{sub_mins} นาที) | ใช้ไฟ ~{sub_used_kwh:.1f} kWh")
+if st_data:
+    selected_nav_url = f"{nav_prefix}{st_data['lat']},{st_data['lng']}"
+    if user_gps:
+        sub_path, sub_dist, sub_dur = get_osrm_route((user_gps, (st_data["lat"], st_data["lng"])))
+        if sub_path:
+            travel_sec_to_station = sub_dur
+            sub_used_kwh = (sub_dist * wh_per_km) / 1000.0
+            sub_used_pct = (sub_used_kwh / battery_kwh) * 100.0
+            est_soc_at_station = max(1, int(round(start_soc - sub_used_pct)))
+            sub_mins = int(round(sub_dur / 60))
+            st.success(f"🧭 **จากตำแหน่ง GPS ปัจจุบัน → {selected_station}:** ระยะทาง **{sub_dist:.1f} กม.** (~{sub_mins} นาที) | ใช้ไฟ ~{sub_used_kwh:.1f} kWh")
 
-        m_sub = folium.Map(location=sub_path[len(sub_path)//2], zoom_start=11)
-        folium.PolyLine(sub_path, color="#f97316", weight=6, opacity=0.9).add_to(m_sub)
-        folium.Marker(location=user_gps, tooltip="📍 ตำแหน่งปัจจุบันของคุณ", icon=folium.Icon(color="green", icon="user")).add_to(m_sub)
-        folium.Marker(location=(st_data["lat"], st_data["lng"]), tooltip=f"⚡ {selected_station}", icon=folium.Icon(color="red", icon="flash")).add_to(m_sub)
-        st_folium(m_sub, use_container_width=True, height=350, key="sub_route_map")
-elif st_data and not user_gps:
-    st.warning("💡 กดปุ่มไอคอนเป้าเล็ง (GPS) ข้างหัวข้อด้านบน หากต้องการให้คำนวณระยะทางและวาดเส้นทางจากตำแหน่งปัจจุบันของคุณไปยังสถานีนี้")
+            m_sub = folium.Map(location=sub_path[len(sub_path)//2], zoom_start=11)
+            folium.PolyLine(sub_path, color="#f97316", weight=6, opacity=0.9).add_to(m_sub)
+            folium.Marker(location=user_gps, tooltip="📍 ตำแหน่งปัจจุบันของคุณ", icon=folium.Icon(color="green", icon="user")).add_to(m_sub)
+            folium.Marker(location=(st_data["lat"], st_data["lng"]), tooltip=f"⚡ {selected_station}", icon=folium.Icon(color="red", icon="flash")).add_to(m_sub)
+            st_folium(m_sub, use_container_width=True, height=350, key="sub_route_map")
+    else:
+        st.warning("💡 กดปุ่มไอคอนเป้าเล็ง (GPS) ข้างหัวข้อด้านบน หากต้องการให้คำนวณระยะทางและวาดเส้นทางจากตำแหน่งปัจจุบันของคุณไปยังสถานีนี้")
+
+# ตรวจสอบประเภทวันและเวลาที่คาดว่าจะถึงตู้ชาร์จแบบอัตโนมัติ (TOU)
+tz_bkk = timezone(timedelta(hours=7))
+arrival_dt = datetime.now(tz_bkk) + timedelta(seconds=travel_sec_to_station)
+thai_days = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"]
+day_name = thai_days[arrival_dt.weekday()]
+is_weekend = arrival_dt.weekday() >= 5
+is_off_peak = (arrival_dt.hour >= 22 or arrival_dt.hour < 9) or is_weekend
+
+if is_weekend:
+    tou_reason = f"วัน{day_name} (วันหยุดเสาร์-อาทิตย์ ทั้งวัน)"
+elif arrival_dt.hour >= 22 or arrival_dt.hour < 9:
+    tou_reason = f"วัน{day_name} เวลา {arrival_dt.strftime('%H:%M')} น. (ช่วง 22:00 - 09:00 น.)"
+else:
+    tou_reason = f"วัน{day_name} เวลา {arrival_dt.strftime('%H:%M')} น. (ช่วง 09:00 - 22:00 น. วันธรรมดา)"
+
+period_label = "🌙 Off-Peak (อัตราประหยัด)" if is_off_peak else "☀️ On-Peak (อัตราปกติ)"
+
+# เลือกสูตรและอัตราค่าบริการตามสถานีที่เลือก + ช่วงเวลาอัตโนมัติ
+default_kw = 85.0
+station_conn_display = "🔌 กำหนดค่าหัวชาร์จและกำลังไฟด้วยตนเอง"
+t_low = selected_station.lower()
+
+if st_data:
+    station_conn_display = st_data["connector"]
+    kw_match = re.search(r'(\d+(?:\.\d+)?)\s*kW', station_conn_display, re.IGNORECASE)
+    if kw_match:
+        default_kw = float(kw_match.group(1))
+    elif "AC" in station_conn_display:
+        default_kw = 7.4
+
+if any(k in t_low for k in ["elex", "egat"]):
+    provider_rule = "สูตรค่าย EleX by EGAT (คิดเรตคงที่มาตรฐานทุกช่วงเวลา 7.5 บาท/หน่วย)"
+    default_rate = 7.5
+elif any(k in t_low for k in ["igreen", "บ้านชาร์จ"]):
+    provider_rule = "สูตรเครือข่าย iGreen+ (คิดเรตคงที่ DC Fast Charge 7.5 บาท/หน่วย)"
+    default_rate = 7.5
+elif any(k in t_low for k in ["pluz", "ptt", "ปตท"]):
+    provider_rule = f"สูตรค่าย PTT EV Station PluZ แยกตาม TOU ({'Off-Peak 5.9' if is_off_peak else 'On-Peak 7.5'} บาท/หน่วย)"
+    default_rate = 5.9 if is_off_peak else 7.5
+elif any(k in t_low for k in ["volta", "pea", "บางจาก"]):
+    provider_rule = f"สูตรค่าย PEA VOLTA แยกตาม TOU ({'Off-Peak 5.5' if is_off_peak else 'On-Peak 7.9'} บาท/หน่วย)"
+    default_rate = 5.5 if is_off_peak else 7.9
+else:
+    provider_rule = f"สูตรมาตรฐาน TOU ทั่วไป ({'Off-Peak 5.9' if is_off_peak else 'On-Peak 7.5'} บาท/หน่วย)"
+    default_rate = 5.9 if is_off_peak else 7.5
+
+st.info(
+    f"**ข้อมูลหัวชาร์จ:** {station_conn_display}\n\n"
+    f"🤖 **ระบบเลือกสูตรคำนวณอัตโนมัติ:**\n"
+    f"- **เวลาคาดว่าจะถึงจุดชาร์จ:** {tou_reason} → จัดอยู่ในช่วง **{period_label}**\n"
+    f"- **เกณฑ์ที่ใช้คำนวณ:** {provider_rule}"
+)
 
 cc1, cc2, cc3, cc4 = st.columns(4)
 current_soc_input = cc1.number_input("แบตคงเหลือ ณ จุดชาร์จ (%)", min_value=1, max_value=99, value=est_soc_at_station, step=1)
 target_soc = cc2.number_input("ชาร์จกลับไปที่ (%)", min_value=20, max_value=100, value=80, step=5)
 charger_kw = cc3.number_input("กำลังไฟตู้ชาร์จ (kW)", min_value=3.0, max_value=360.0, value=float(default_kw), step=5.0)
-rate_thb = cc4.number_input("ค่าไฟ (บาท/หน่วย)", min_value=1.0, max_value=15.0, value=float(default_rate), step=0.1)
+rate_thb = cc4.number_input("ค่าไฟที่ใช้คำนวณ (บาท/หน่วย)", min_value=1.0, max_value=15.0, value=float(default_rate), step=0.1)
 
 include_loss = st.checkbox("รวมค่าความสูญเสียพลังงานหน้าตู้ (+5%)", value=True)
 
@@ -341,6 +367,9 @@ actual_kw = min(charger_kw, 85.0) if charger_kw >= 25 else min(charger_kw, 7.4)
 charge_hours = billed_kwh / (actual_kw * 0.92) if actual_kw > 0 else 0
 charge_mins = int(round(charge_hours * 60))
 est_cost = billed_kwh * rate_thb
+
+loss_formula_txt = " × 1.05 (รวม Loss 5%)" if include_loss else ""
+st.caption(f"📐 **สูตรคำนวณ:** `[({target_soc}% - {current_soc_input}%) × {battery_kwh} kWh{loss_formula_txt}] × {rate_thb:.2f} บาท/หน่วย`")
 
 r1, r2, r3 = st.columns(3)
 r1.metric("พลังงานที่ตัดมิเตอร์ตู้ชาร์จ", f"{billed_kwh:.1f} kWh", f"+{need_pct:.0f}% (เข้าแบต {net_kwh:.1f} kWh)")
