@@ -78,10 +78,12 @@ def get_osrm_route(coords_tuple):
         r = res["routes"][0]
         return [(c[1], c[0]) for c in r["geometry"]["coordinates"]], r["distance"] / 1000.0, r["duration"]
     return [], 0, 0
-
 def infer_connector_info(title, ocm_specs):
     if ocm_specs:
+        if any(k in ocm_specs.lower() for k in ["ccs", "chademo", "dc"]) and "fast charge" not in ocm_specs.lower():
+            return ocm_specs.replace("⚡ ", "⚡ DC Fast Charge: ")
         return ocm_specs
+
     t = title.lower()
     if any(k in t for k in ["elex", "egat"]):
         return "⚡ DC Fast Charge: CCS2 (120-180 kW)"
@@ -94,8 +96,8 @@ def infer_connector_info(title, ocm_specs):
     if any(k in t for k in ["ea anywhere", "supercharger", "tesla", "byd", "rever", "mg", "gwm", "neta"]):
         return "⚡ DC Fast Charge: CCS2 / AC Type 2"
     if any(k in t for k in ["mea", "evolt", "sharge", "on-ion", "โรงแรม", "resort", "hotel", "คอนโด"]):
-        return "🔌 AC Charger: Type 2 (7.4 - 22 kW)"
-    return "🔌 CCS2 / Type 2 (ตรวจสอบกำลังไฟหน้าตู้)"
+        return "🔌 AC Normal Charge: Type 2 (7.4 - 22 kW)"
+    return "🔌 CCS2 Fast Charge / Type 2 (ตรวจสอบกำลังไฟหน้าตู้)"
 
 @st.cache_data(ttl=3600)
 def get_ocm_specs(path_tuple, radius_km, ocm_key):
@@ -140,7 +142,6 @@ def search_ev_chargers(path_tuple, radius_km, api_key, ocm_key):
             except Exception:
                 pass
     return results
-
 with st.form("longdo_ev_form"):
     pasted_route = st.text_input("วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือรายชื่อจุดแวะจาก Google Maps:", value="", placeholder="แตะค้างแล้วกดวางลิงก์ https://goo.gl...")
     c1, c2, c3, c4 = st.columns(4)
@@ -195,7 +196,7 @@ nav_prefix = "https://" + "www.google" + ".com/maps/dir/?api=1&destination="
 for c in chargers:
     lat, lng, title, conn_info = c["lat"], c["lng"], c["title"], c["connector"]
     nav_url = f"{nav_prefix}{lat},{lng}"
-    is_dc = "DC" in conn_info or "CCS" in conn_info
+    is_dc = "Fast Charge" in conn_info or "CCS" in conn_info
     folium.CircleMarker(location=(lat, lng), radius=9, color="#ffffff", weight=2, fill=True, fill_color="#10b981" if is_dc else "#f59e0b", fill_opacity=0.95, popup=f"{title} | {conn_info}", tooltip=f"{title} ({conn_info})").add_to(m)
     rows.append({"สถานีชาร์จ": title, "ประเภทหัวชาร์จ / กำลังไฟ": conn_info, "ที่อยู่": c["address"], "นำทาง": nav_url})
 
@@ -203,31 +204,19 @@ st_folium(m, use_container_width=True, height=500)
 
 if rows:
     st.subheader("⚡ รายชื่อสถานีชาร์จและประเภทหัวชาร์จตามแนวเส้นทาง")
-    
-    # เพิ่มตัวเลือกกรองประเภทหัวชาร์จ
-    conn_filter = st.radio(
-        "กรองตามประเภทหัวชาร์จ:",
-        ["ทั้งหมด", "⚡ เฉพาะ DC Fast Charge (CCS2)", "🔌 เฉพาะ AC Charger (Type 2)"],
-        horizontal=True
-    )
-    
-    if conn_filter == "⚡ เฉพาะ DC Fast Charge (CCS2)":
-        filtered_chargers = [c for c in chargers if "DC" in c["connector"] or "CCS" in c["connector"]]
-        filtered_rows = [r for r in rows if "DC" in r["ประเภทหัวชาร์จ / กำลังไฟ"] or "CCS" in r["ประเภทหัวชาร์จ / กำลังไฟ"]]
-    elif conn_filter == "🔌 เฉพาะ AC Charger (Type 2)":
-        filtered_chargers = [c for c in chargers if "AC" in c["connector"] and "DC" not in c["connector"]]
-        filtered_rows = [r for r in rows if "AC" in r["ประเภทหัวชาร์จ / กำลังไฟ"] and "DC" not in r["ประเภทหัวชาร์จ / กำลังไฟ"]]
+    conn_filter = st.radio("กรองตามประเภทหัวชาร์จ:", ["ทั้งหมด", "⚡ DC Fast Charge (CCS2)", "🔌 AC Normal Charge (Type 2)"], horizontal=True)
+    if conn_filter == "⚡ DC Fast Charge (CCS2)":
+        filtered_chargers = [c for c in chargers if "Fast Charge" in c["connector"] or "CCS" in c["connector"]]
+        filtered_rows = [r for r in rows if "Fast Charge" in r["ประเภทหัวชาร์จ / กำลังไฟ"] or "CCS" in r["ประเภทหัวชาร์จ / กำลังไฟ"]]
+    elif conn_filter == "🔌 AC Normal Charge (Type 2)":
+        filtered_chargers = [c for c in chargers if "AC Normal Charge" in c["connector"]]
+        filtered_rows = [r for r in rows if "AC Normal Charge" in r["ประเภทหัวชาร์จ / กำลังไฟ"]]
     else:
         filtered_chargers = chargers
         filtered_rows = rows
 
     if filtered_rows:
-        st.dataframe(
-            filtered_rows,
-            column_config={"นำทาง": st.column_config.LinkColumn("นำทาง", display_text="เปิด Google Maps")},
-            use_container_width=True,
-            hide_index=True
-        )
+        st.dataframe(filtered_rows, column_config={"นำทาง": st.column_config.LinkColumn("นำทาง", display_text="เปิด Google Maps")}, use_container_width=True, hide_index=True)
     else:
         st.warning("ไม่พบสถานีชาร์จตามประเภทหัวชาร์จที่เลือกในรัศมีนี้")
 else:
@@ -240,7 +229,6 @@ st.link_button("🔎 เช็กจุดชาร์จทั้งหมด�
 st.divider()
 st.subheader("🔋 เลือกสถานีชาร์จ & คำนวณเวลา/ค่าไฟ")
 
-# ดึงรายชื่อสถานีตามประเภทหัวชาร์จที่กรองไว้มาให้เลือก
 station_names = ["กำหนดค่าตู้ชาร์จเอง"] + [c["title"] for c in filtered_chargers]
 selected_station = st.selectbox("📍 เลือกสถานีชาร์จที่จะแวะ (ดึงสเปกหัวชาร์จอัตโนมัติ):", station_names)
 
@@ -253,14 +241,12 @@ if selected_station != "กำหนดค่าตู้ชาร์จเอ�
     st_data = next((c for c in filtered_chargers if c["title"] == selected_station), None)
     if st_data:
         station_conn_display = st_data["connector"]
-        selected_nav_url = "https://" + "www.google" + f".com/maps/dir/?api=1&destination={st_data['lat']},{st_data['lng']}"
-        
+        selected_nav_url = f"{nav_prefix}{st_data['lat']},{st_data['lng']}"
         kw_match = re.search(r'(\d+(?:\.\d+)?)\s*kW', station_conn_display, re.IGNORECASE)
         if kw_match:
             default_kw = float(kw_match.group(1))
         elif "AC" in station_conn_display:
             default_kw = 7.4
-            
         t_low = selected_station.lower()
         if any(k in t_low for k in ["elex", "egat", "pluz", "ptt", "ปตท", "igreen"]):
             default_rate = 7.5
