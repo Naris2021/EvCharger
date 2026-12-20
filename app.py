@@ -1,3 +1,4 @@
+import html
 import math
 import re
 import urllib.parse
@@ -72,7 +73,7 @@ if loc and loc.get("latitude") is not None and loc.get("longitude") is not None:
     st.session_state.saved_gps = new_gps
     if st.session_state.last_gps_raw != new_gps:
         st.session_state.last_gps_raw = new_gps
-        st.session_state.active_mode = "gps"
+        st.session_state.active_mode = "route" if st.session_state.active_route_text else "gps"
 
 user_gps = st.session_state.saved_gps
 
@@ -102,7 +103,7 @@ def resolve_gmaps_short_url(url):
             return final_url, resp.text
         match_url = re.search(r'https://www\.google\.[^/]+/maps/[^"\'<>\s]+', resp.text)
         if match_url:
-            expanded = html.unescape(match_url.group(0)) if "html" in globals() else match_url.group(0).replace("&amp;", "&")
+            expanded = html.unescape(match_url.group(0))
             return expanded, resp.text
         return final_url, resp.text
     except Exception:
@@ -115,7 +116,6 @@ def extract_from_gmaps_link(url):
         url, html_body = resolve_gmaps_short_url(url)
 
     items = []
-    # 1) พิกัดจุดแวะใน URL (!1d<lng>!2d<lat> หรือ !3d<lat>!4d<lng>)
     for lng, lat in re.findall(r'!1d(-?\d+\.\d+)!2d(-?\d+\.\d+)', url):
         pt = f"{lat}, {lng}"
         if pt not in items:
@@ -127,7 +127,6 @@ def extract_from_gmaps_link(url):
             if pt not in items:
                 items.append(pt)
 
-    # 2) ชื่อสถานที่หรือพิกัดในเส้นทาง /dir/A/B/C
     if "/dir/" in url:
         dir_part = url.split("/dir/")[1].split("/@")[0].split("/data=")[0].split("?")[0]
         dir_items = []
@@ -138,7 +137,6 @@ def extract_from_gmaps_link(url):
         if len(dir_items) >= 2 and len(items) < 2:
             items = dir_items
 
-    # 3) กรณีลิงก์เป็นจุดหมายปลายทางเดียว (/place/...) หรือปักหมุดจุดเดียว
     if len(items) < 2:
         place_names = []
         if "/place/" in url:
@@ -359,12 +357,20 @@ if is_gps_only_mode:
 else:
     stops_list = parse_user_input(st.session_state.active_route_text)
 
-    # กรณีลิงก์แชร์มาจาก iOS (?g_st=im) เป็นหมุดจุดหมายปลายทางเดียว (1 จุด) และมีพิกัด GPS ปัจจุบัน -> ใช้ GPS เป็นต้นทางอัตโนมัติ
-    if len(stops_list) == 1 and user_gps:
-        stops_list = [f"{user_gps[0]}, {user_gps[1]}", stops_list[0]]
-        st.caption("🧭 ตรวจพบลิงก์ปักหมุดจุดหมายปลายทางเดียว ระบบจึงใช้ **ตำแหน่ง GPS ปัจจุบันของคุณ** เป็นจุดเริ่มต้นให้อัตโนมัติ")
-    elif len(stops_list) < 2:
-        st.warning("⚠️ ลิงก์นี้มีเพียงพิกัดจุดหมายปลายทางเดียว กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบนเพื่อใช้ตำแหน่งปัจจุบันของคุณเป็นจุดเริ่มต้น หรือวางลิงก์เส้นทางที่มีต้นทาง-ปลายทาง")
+    if len(stops_list) == 1:
+        if user_gps:
+            stops_list = [f"{user_gps[0]}, {user_gps[1]}", stops_list[0]]
+            st.caption("🧭 ตรวจพบลิงก์จุดหมายปลายทางเดียว ระบบใช้ **ตำแหน่ง GPS ปัจจุบันของคุณ** เป็นจุดเริ่มต้นให้อัตโนมัติ")
+        else:
+            st.warning("⚠️ ลิงก์นี้มีเพียงพิกัดจุดหมายปลายทางเดียว กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบนเพื่อใช้ตำแหน่งปัจจุบันของคุณเป็นจุดเริ่มต้น หรือเลือกจุดเริ่มต้นด้านล่าง:")
+            with st.form("fallback_origin_form"):
+                manual_origin = st.text_input("พิมพ์ชื่อจุดเริ่มต้น (เช่น สุขุมวิท 85, เซ็นทรัลเวิลด์, สนามบินสุวรรณภูมิ):", placeholder="ระบุจุดเริ่มต้นการเดินทาง...")
+                if st.form_submit_button("🚗 คำนวณเส้นทางจากจุดเริ่มต้นนี้", use_container_width=True) and manual_origin.strip():
+                    st.session_state.active_route_text = f"{manual_origin.strip()}\n{stops_list[0]}"
+                    st.rerun()
+            st.stop()
+    elif len(stops_list) < 1:
+        st.warning("⚠️ ไม่พบพิกัดหรือชื่อสถานที่ในลิงก์นี้ กรุณาลองคัดลอกลิงก์จาก Google Maps อีกครั้ง")
         st.stop()
 
     if st.session_state.reverse_route:
