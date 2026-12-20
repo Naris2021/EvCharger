@@ -94,13 +94,12 @@ def haversine_km(lat1, lon1, lat2, lon2):
 def resolve_gmaps_short_url(url):
     session = requests.Session()
     headers = {
-        "User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+        "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "th-TH,th;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Referer": "https://www.google.com/",
     }
     clean_url = url.split("?")[0] if "maps.app.goo.gl" in url else url
-    candidates = [url] if clean_url == url else [url, clean_url]
+    candidates = [clean_url, url] if clean_url != url else [url]
 
     for target in candidates:
         try:
@@ -411,7 +410,7 @@ else:
             stops_list = [f"{user_gps[0]}, {user_gps[1]}", stops_list[0]]
             st.caption("🧭 ตรวจพบจุดหมายปลายทางเดียว ระบบใช้ **ตำแหน่ง GPS ปัจจุบันของคุณ** เป็นจุดเริ่มต้นให้อัตโนมัติ")
         else:
-            st.warning("⚠️ ลิงก์นี้มีเพียงจุดหมายปลายทางเดียว กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบนเพื่อใช้ตำแหน่งปัจจุบันของคุณเป็นจุดเริ่มต้น หรือระบุจุดเริ่มต้นด้านล่าง:")
+            st.warning("⚠️ ลิงก์นี้มีเพียงจุดหมายปลายทางเดียว กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบน หรือระบุจุดเริ่มต้นด้านล่าง:")
             with st.form("fallback_origin_form"):
                 manual_origin = st.text_input("พิมพ์ชื่อจุดเริ่มต้น (เช่น สุขุมวิท 85, บางจาก):", placeholder="ระบุจุดเริ่มต้นการเดินทาง...")
                 if st.form_submit_button("🚗 คำนวณเส้นทางจากจุดเริ่มต้นนี้", use_container_width=True) and manual_origin.strip():
@@ -420,15 +419,16 @@ else:
             st.stop()
     elif len(stops_list) < 1:
         st.warning(
-            "⚠️ **ลิงก์สั้นรูปแบบ `?g_st=im` จาก iPhone ถูก Google บล็อกการดึงพิกัดอัตโนมัติบนเซิร์ฟเวอร์**\n\n"
-            f"{'🟢 **ระบบมีพิกัด GPS ปัจจุบันของคุณพร้อมเป็นจุดเริ่มต้นแล้ว** — เพียงพิมพ์ชื่อสถานที่หรือพิกัดปลายทางด้านล่างแล้วกดคำนวณได้เลยครับ:' if user_gps else 'กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบน (หรือพิมพ์จุดเริ่มต้นเอง) คู่กับชื่อ/พิกัดปลายทางด้านล่าง:'}"
+            "⚠️ **ลิงก์สั้น `maps.app.goo.gl` จาก iPhone ถูก Google บล็อกการดึงพิกัดอัตโนมัติบนเซิร์ฟเวอร์**\n\n"
+            "📍 **วิธีดึงพิกัดแบบเร็ว (ไม่ต้องพิมพ์ชื่อ):** แตะเปิดลิงก์นั้นในแอป Google Maps → กดปุ่ม **เส้นทาง (Directions)** → คัดลอกลิงก์จากหน้าเส้นทางมาวาง "
+            f"{'หรือพิมพ์ชื่อ/พิกัดปลายทางด้านล่าง (ใช้ GPS ปัจจุบันเป็นจุดเริ่มต้นให้ทันที):' if user_gps else 'หรือกดปุ่ม **เป้าเล็ง GPS** ด้านบนแล้วพิมพ์ปลายทางด้านล่าง:'}"
         )
         with st.form("manual_dest_form"):
             if user_gps:
                 m_orig = ""
                 m_dest = st.text_input(
-                    f"พิมพ์ชื่อสถานที่ หรือ พิกัดปลายทาง (เริ่มจาก GPS ปัจจุบัน {user_gps[0]:.5f}, {user_gps[1]:.5f} อัตโนมัติ):",
-                    placeholder="เช่น บ้านชาร์จหัวหิน 52, โกลเด้นบีช ประจวบฯ หรือ 12.5701, 99.9582"
+                    f"ชื่อสถานที่ หรือ พิกัดปลายทาง (เริ่มจาก GPS {user_gps[0]:.5f}, {user_gps[1]:.5f}):",
+                    placeholder="เช่น บ้านชาร์จหัวหิน 52 หรือ 12.5701, 99.9582"
                 )
             else:
                 col_d1, col_d2 = st.columns(2)
