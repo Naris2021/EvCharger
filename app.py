@@ -209,25 +209,62 @@ mid_lat, mid_lng = path[len(path)//2]
 gmaps_live = "https://" + "www.google" + f".com/maps/search/EV+charging+station/@{mid_lat},{mid_lng},11z"
 st.link_button("🔎 เช็กจุดชาร์จทั้งหมดในพื้นที่นี้บน Google Maps (อัปเดตเรียลไทม์)", gmaps_live, use_container_width=True)
 st.divider()
-st.subheader("🔋 คำนวณเวลาและค่าใช้จ่ายในการชาร์จ (Charging Estimator)")
+st.subheader("🔋 เลือกสถานีชาร์จ & คำนวณเวลา/ค่าไฟ")
 
-cc1, cc2, cc3 = st.columns(3)
-target_soc = cc1.number_input("ต้องการชาร์จกลับไปที่ (%)", min_value=20, max_value=100, value=80, step=5)
-charger_kw = cc2.selectbox("กำลังไฟตู้ชาร์จ (kW)", [7.4, 22.0, 50.0, 85.0, 120.0, 180.0], index=3)
-rate_thb = cc3.selectbox("อัตราค่าไฟ (บาท/หน่วย)", [4.5, 5.5, 6.5, 7.5, 7.9, 8.5], index=3)
+# สร้างตัวเลือกสถานีชาร์จจากรายการที่พบตามเส้นทาง
+station_names = ["กำหนดค่าตู้ชาร์จเอง"] + [c["title"] for c in chargers]
+selected_station = st.selectbox("📍 เลือกสถานีชาร์จที่จะแวะ (ดึงสเปกหัวชาร์จอัตโนมัติ):", station_names)
 
-# คำนวณจากแบตที่เหลืออยู่จริง ณ ปลายทาง (remain_pct) ไปยังเป้าหมาย (target_soc)
-need_pct = max(0.0, target_soc - remain_pct)
+# ตั้งค่าเริ่มต้นตามสถานีที่เลือก
+default_kw = 85.0
+default_rate = 7.5
+station_conn_display = "🔌 เลือกหัวชาร์จและกำลังไฟด้วยตนเอง"
+selected_nav_url = ""
+
+if selected_station != "กำหนดค่าตู้ชาร์จเอง":
+    st_data = next((c for c in chargers if c["title"] == selected_station), None)
+    if st_data:
+        station_conn_display = st_data["connector"]
+        selected_nav_url = f"https://google.com{st_data['lat']},{st_data['lng']}"
+        
+        # ตรวจจับกำลังไฟ (kW) และเรตค่าไฟมาตรฐานตามค่ายในไทย
+        kw_match = re.search(r'(\d+(?:\.\d+)?)\s*kW', station_conn_display, re.IGNORECASE)
+        if kw_match:
+            default_kw = float(kw_match.group(1))
+        elif "AC" in station_conn_display:
+            default_kw = 7.4
+            
+        t_low = selected_station.lower()
+        if any(k in t_low for k in ["elex", "egat"]):
+            default_rate = 7.5
+        elif any(k in t_low for k in ["pluz", "ptt", "ปตท"]):
+            default_rate = 7.5
+        elif any(k in t_low for k in ["volta", "pea", "บางจาก"]):
+            default_rate = 7.9
+        elif "igreen" in t_low:
+            default_rate = 7.5
+
+st.info(f"**ข้อมูลหัวชาร์จของสถานีที่เลือก:** {station_conn_display}")
+
+cc1, cc2, cc3, cc4 = st.columns(4)
+current_soc_input = cc1.number_input("แบตคงเหลือ ณ จุดชาร์จ (%)", min_value=1, max_value=99, value=max(1, int(round(remain_pct))), step=1)
+target_soc = cc2.number_input("ชาร์จกลับไปที่ (%)", min_value=20, max_value=100, value=80, step=5)
+charger_kw = cc3.number_input("กำลังไฟตู้ชาร์จ (kW)", min_value=3.0, max_value=360.0, value=float(default_kw), step=5.0)
+rate_thb = cc4.number_input("ค่าไฟ (บาท/หน่วย)", min_value=1.0, max_value=15.0, value=float(default_rate), step=0.1)
+
+need_pct = max(0.0, target_soc - current_soc_input)
 need_kwh = (need_pct / 100.0) * battery_kwh
 
-# จำกัดกำลังไฟรับเข้าจริงของรถ (Chery V23 รับ DC สูงสุด ~85 kW และคิดประสิทธิภาพการชาร์จ 90%)
-actual_kw = min(charger_kw, 85.0) if charger_kw >= 50 else min(charger_kw, 11.0)
+# จำลองการรับไฟจริงของตัวรถ (Chery V23 รับ DC สูงสุด ~85 kW และ AC สูงสุด ~6.6-11 kW)
+actual_kw = min(charger_kw, 85.0) if charger_kw >= 25 else min(charger_kw, 7.4)
 charge_hours = need_kwh / (actual_kw * 0.90) if actual_kw > 0 else 0
 charge_mins = int(round(charge_hours * 60))
 est_cost = need_kwh * rate_thb
 
 r1, r2, r3 = st.columns(3)
-r1.metric("พลังงานที่ต้องเติม", f"{need_kwh:.1f} kWh", f"+{need_pct:.0f}% (จาก {remain_pct:.0f}% → {target_soc}%)")
-r2.metric("เวลาชาร์จโดยประมาณ", f"{charge_mins // 60} ชม. {charge_mins % 60} นาที" if charge_mins >= 60 else f"{charge_mins} นาที", f"รับไฟเฉลี่ย ~{actual_kw:.0f} kW")
-r3.metric("ประมาณการค่าไฟ", f"{est_cost:,.0f} บาท", f"เรต {rate_thb} บ./kWh")
+r1.metric("พลังงานที่ต้องเติม", f"{need_kwh:.1f} kWh", f"+{need_pct:.0f}% (จาก {current_soc_input}% → {target_soc}%)")
+r2.metric("เวลาชาร์จโดยประมาณ", f"{charge_mins // 60} ชม. {charge_mins % 60} นาที" if charge_mins >= 60 else f"{charge_mins} นาที", f"รถรับไฟเฉลี่ย ~{actual_kw:.0f} kW")
+r3.metric("ประมาณการค่าไฟ", f"{est_cost:,.0f} บาท", f"เรต {rate_thb:.1f} บ./kWh")
 
+if selected_nav_url:
+    st.link_button(f"🚗 กดนำทางไปยัง {selected_station} ใน Google Maps", selected_nav_url, use_container_width=True)
