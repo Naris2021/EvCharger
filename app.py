@@ -1,4 +1,5 @@
 import re
+import urllib.parse
 import requests
 import folium
 import streamlit as st
@@ -13,14 +14,57 @@ if not LONGDO_KEY:
 
 st.subheader("⚡ EV Thailand Route & Charger")
 
-def clean_gmaps_lines(raw_text):
-    return [re.sub(r'[\ue000-\uf8ff]', '', line).strip() for line in raw_text.splitlines() if len(re.sub(r'[\ue000-\uf8ff]', '', line).strip()) > 2]
+def extract_from_gmaps_link(url):
+    """ขยายลิงก์สั้น maps.app.goo.gl และดึงพิกัด/ชื่อจุดแวะทั้งหมดจากลิงก์ Google Maps"""
+    url = url.strip()
+    if "goo.gl" in url:
+        try:
+            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+            resp = requests.get(url, headers=headers, allow_redirects=True, timeout=10)
+            url = resp.url
+        except Exception:
+            pass
+
+    items = []
+    # 1. ดึงพิกัดจากพารามิเตอร์ !1d(lng)!2d(lat) ที่ฝังในเส้นทาง
+    data_coords = re.findall(r'!1d(-?\d+\.\d+)!2d(-?\d+\.\d+)', url)
+    if data_coords:
+        for lng, lat in data_coords:
+            items.append(f"{lat}, {lng}")
+
+    # 2. ดึงพิกัดหรือชื่อสถานที่ที่อยู่หลัง /dir/
+    if not items and "/dir/" in url:
+        dir_part = url.split("/dir/")[1].split("/@")[0].split("/data=")[0]
+        for part in dir_part.split("/"):
+            decoded = urllib.parse.unquote(part).replace("+", " ").strip()
+            if decoded and len(decoded) > 1:
+                items.append(decoded)
+
+    # 3. สำรอง: ดึงพิกัด @lat,lng กรณีลิงก์มีจุดเดียว
+    if len(items) < 2:
+        at_coords = re.findall(r'@(-?\d+\.\d+),(-?\d+\.\d+)', url)
+        for lat, lng in at_coords:
+            items.append(f"{lat}, {lng}")
+
+    return items
+
+def parse_user_input(raw_text):
+    raw_text = raw_text.strip()
+    if raw_text.startswith("http") and ("https://google.com" in raw_text or "goo.gl" in raw_text):
+        return extract_from_gmaps_link(raw_text)
+    
+    stops = []
+    for line in raw_text.splitlines():
+        cleaned = re.sub(r'[\ue000-\uf8ff]', '', line).strip()
+        if cleaned and len(cleaned) > 2:
+            stops.append(cleaned)
+    return stops
 
 @st.cache_data(ttl=86400)
 def search_longdo_place(text, api_key):
     coord_match = re.search(r'(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)', text)
     if coord_match:
-        return (float(coord_match.group(1)), float(coord_match.group(2))), "พิกัดตรง"
+        return (float(coord_match.group(1)), float(coord_match.group(2))), f"พิกัด ({coord_match.group(1)}, {coord_match.group(2)})"
 
     cleaned = re.sub(r'[A-Z0-9]{4}\+[A-Z0-9]{2,3}|\b\d{5}\b', '', text).strip()
     words = cleaned.split()
@@ -67,7 +111,12 @@ def search_ev_chargers_longdo(path_tuple, radius_km, api_key):
     return results
 
 with st.form("longdo_ev_form"):
-    pasted_route = st.text_area("วางข้อความจุดแวะที่ก๊อปปี้จาก Google Maps:", value="", placeholder="วางรายชื่อจุดเริ่มต้น จุดแวะ และปลายทางจาก Google Maps ที่นี่...", height=140)
+    pasted_route = st.text_area(
+        "วางลิงก์แชร์ (maps.app.goo.gl) หรือ ก๊อปปี้รายชื่อจุดแวะจาก Google Maps:",
+        value="",
+        placeholder="วางลิงก์ https://maps.app.goo.gl/... หรือรายชื่อจุดแวะบรรทัดละ 1 จุด...",
+        height=130
+    )
     c1, c2, c3, c4 = st.columns(4)
     battery_kwh = c1.number_input("แบตเตอรี่ (kWh)", value=59.93, step=1.0)
     start_soc = c2.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=80, step=5)
@@ -76,18 +125,18 @@ with st.form("longdo_ev_form"):
     st.form_submit_button("🔍 คำนวณเส้นทางและค้นหาจุดชาร์จ", use_container_width=True)
 
 if not pasted_route.strip():
-    st.info("👆 วางรายชื่อจุดแวะจาก Google Maps ด้านบน แล้วกดปุ่ม **คำนวณเส้นทางและค้นหาจุดชาร์จ**")
+    st.info("👆 วางลิงก์จาก Google Maps หรือรายชื่อจุดแวะด้านบน แล้วกดปุ่ม **คำนวณเส้นทางและค้นหาจุดชาร์จ**")
     st.stop()
 
-stops_list = clean_gmaps_lines(pasted_route)
+stops_list = parse_user_input(pasted_route)
 if len(stops_list) < 2:
-    st.warning("⚠️ กรุณาระบุจุดเริ่มต้นและปลายทางอย่างน้อย 2 บรรทัด")
+    st.warning("⚠️ ไม่พบจุดเริ่มต้นและปลายทางครบ 2 จุดในลิงก์นี้ (แนะนำให้กดปักจุดเริ่มต้นและปลายทางใน Google Maps ก่อนกดแชร์ลิงก์)")
     st.stop()
 
-with st.spinner("กำลังค้นหาพิกัดผ่าน Longdo Map และคำนวณเส้นทาง..."):
+with st.spinner("กำลังแกะเส้นทาง ค้นหาพิกัดผ่าน Longdo Map และดึงข้อมูลจุดชาร์จ..."):
     resolved = [(i, txt, pt, m) for i, txt in enumerate(stops_list, 1) for pt, m in [search_longdo_place(txt, LONGDO_KEY)] if pt]
     if len(resolved) < 2:
-        st.error("❌ ค้นหาพิกัดได้ไม่ครบ 2 จุด กรุณาตรวจสอบชื่อสถานที่")
+        st.error("❌ ค้นหาพิกัดได้ไม่ครบ 2 จุด กรุณาตรวจสอบลิงก์หรือชื่อสถานที่")
         st.stop()
 
     path, dist_km, dur_sec = get_osrm_route(tuple(x[2] for x in resolved))
