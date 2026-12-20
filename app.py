@@ -21,16 +21,40 @@ if not LONGDO_KEY:
     st.error("⚠️ กรุณาใส่ LONGDO_API_KEY ใน Streamlit Secrets ก่อนใช้งาน")
     st.stop()
 
-# จัดหัวข้อเว็บและปุ่ม GPS เล็กๆ ให้อยู่บรรทัดเดียวกัน
-head_col1, head_col2 = st.columns([5, 1])
+# จัดให้ปุ่ม GPS วางต่อท้ายคำว่า Charger ทันที (แม้บนหน้าจอมือถือ)
+st.markdown("""
+    <style>
+        div[data-testid="stHorizontalBlock"]:has(.inline-title) {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            justify-content: flex-start !important;
+            gap: 10px !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.inline-title) > div[data-testid="column"]:first-child {
+            width: auto !important;
+            flex: 0 1 auto !important;
+            min-width: unset !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.inline-title) > div[data-testid="column"]:nth-child(2) {
+            width: auto !important;
+            flex: 0 0 auto !important;
+            min-width: unset !important;
+        }
+    </style>
+""", unsafe_allow_html=True)
+
+head_col1, head_col2 = st.columns([1, 1])
 with head_col1:
-    st.subheader("⚡ EV Thailand Route & Charger")
+    st.markdown('<h3 class="inline-title" style="margin:0; padding:0; white-space:nowrap;">⚡ EV Thailand Route & Charger</h3>', unsafe_allow_html=True)
 with head_col2:
     loc = streamlit_geolocation() if HAS_GEO else None
 
 user_gps = (loc["latitude"], loc["longitude"]) if loc and loc.get("latitude") else None
 if user_gps:
     st.caption(f"📍 พิกัดปัจจุบัน: `{user_gps[0]:.5f}, {user_gps[1]:.5f}`")
+
 
 
 def extract_from_gmaps_link(url):
