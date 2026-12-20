@@ -92,22 +92,41 @@ def haversine_km(lat1, lon1, lat2, lon2):
     return 2 * r * math.asin(math.sqrt(a))
 
 def resolve_gmaps_short_url(url):
+    session = requests.Session()
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept-Language": "th-TH,th;q=0.9,en;q=0.8",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "th-TH,th;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Referer": "https://www.google.com/",
     }
-    try:
-        resp = requests.get(url, headers=headers, allow_redirects=True, timeout=12)
-        final_url = resp.url
-        if "google.com/maps" in final_url and ("/dir/" in final_url or "/place/" in final_url or "!1d" in final_url or "@" in final_url):
-            return final_url, resp.text
-        match_url = re.search(r'https://www\.google\.[^/]+/maps/[^"\'<>\s]+', resp.text)
-        if match_url:
-            expanded = html.unescape(match_url.group(0))
-            return expanded, resp.text
-        return final_url, resp.text
-    except Exception:
-        return url, ""
+    clean_url = url.split("?")[0] if "maps.app.goo.gl" in url else url
+    candidates = [url] if clean_url == url else [url, clean_url]
+
+    for target in candidates:
+        try:
+            resp = session.get(target, headers=headers, allow_redirects=True, timeout=12)
+            final_url = resp.url
+            text = resp.text or ""
+            if "google." in final_url and ("/dir/" in final_url or "/place/" in final_url or "!1d" in final_url or "!3d" in final_url or "@" in final_url):
+                return final_url, text
+
+            for pat in [
+                r'https://www\.google\.[^/]+/maps/[^"\'<>\s]+',
+                r'https://maps\.google\.[^/]+/[^"\'<>\s]+',
+                r'window\.location(?:\.href)?\s*=\s*["\'](https?://[^"\']+)["\']',
+                r'content="\d+;\s*url=([^"]+)"',
+                r'<meta[^>]+property="og:url"[^>]+content="([^"]+)"',
+            ]:
+                m = re.search(pat, text, re.IGNORECASE)
+                if m:
+                    found = html.unescape(m.group(1) if m.lastindex else m.group(0))
+                    if "google." in found and "goo.gl" not in found:
+                        return found, text
+            if text:
+                return final_url, text
+        except Exception:
+            pass
+    return url, ""
 
 def extract_from_gmaps_link(url):
     url = url.strip()
@@ -116,16 +135,26 @@ def extract_from_gmaps_link(url):
         url, html_body = resolve_gmaps_short_url(url)
 
     items = []
-    for lng, lat in re.findall(r'!1d(-?\d+\.\d+)!2d(-?\d+\.\d+)', url):
-        pt = f"{lat}, {lng}"
-        if pt not in items:
-            items.append(pt)
-
-    if not items:
-        for lat, lng in re.findall(r'!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)', url):
+    for source_str in [url, html_body]:
+        if not source_str:
+            continue
+        for lng, lat in re.findall(r'!1d(-?\d+\.\d+)!2d(-?\d+\.\d+)', source_str):
             pt = f"{lat}, {lng}"
             if pt not in items:
                 items.append(pt)
+        if items:
+            break
+
+    if not items:
+        for source_str in [url, html_body]:
+            if not source_str:
+                continue
+            for lat, lng in re.findall(r'!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)', source_str):
+                pt = f"{lat}, {lng}"
+                if pt not in items:
+                    items.append(pt)
+            if items:
+                break
 
     if "/dir/" in url:
         dir_part = url.split("/dir/")[1].split("/@")[0].split("/data=")[0].split("?")[0]
@@ -145,17 +174,29 @@ def extract_from_gmaps_link(url):
             if len(decoded_p) > 1:
                 place_names.append(decoded_p)
 
+        parsed_q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        for q_key in ["q", "query", "destination", "daddr"]:
+            if q_key in parsed_q and parsed_q[q_key][0].strip():
+                place_names.append(parsed_q[q_key][0].strip())
+
         for lat, lng in re.findall(r'@(-?\d+\.\d+),(-?\d+\.\d+)', url):
             pt = f"{lat}, {lng}"
             if pt not in items:
                 items.append(pt)
 
         if not items and html_body:
-            for lat, lng in re.findall(r'!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)', html_body):
+            for lat, lng in re.findall(r'll=(-?\d+\.\d+),(-?\d+\.\d+)', html_body):
                 pt = f"{lat}, {lng}"
                 if pt not in items:
                     items.append(pt)
                     break
+
+        if not items and html_body:
+            og_title = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', html_body, re.IGNORECASE)
+            if og_title:
+                title_txt = html.unescape(og_title.group(1)).replace(" - Google Maps", "").replace(" · Google Maps", "").strip()
+                if title_txt and title_txt.lower() != "google maps":
+                    place_names.append(title_txt)
 
         if not items and place_names:
             items.extend(place_names)
@@ -166,7 +207,15 @@ def parse_user_input(raw_text):
     raw_text = raw_text.strip()
     url_match = re.search(r'https?://[^\s]+', raw_text)
     if url_match and ("google." in url_match.group(0) or "goo.gl" in url_match.group(0) or "g.co" in url_match.group(0)):
-        return extract_from_gmaps_link(url_match.group(0))
+        extracted = extract_from_gmaps_link(url_match.group(0))
+        other_lines = [
+            re.sub(r'[\ue000-\uf8ff]', '', line).strip()
+            for line in raw_text.splitlines()
+            if url_match.group(0) not in line and len(re.sub(r'[\ue000-\uf8ff]', '', line).strip()) > 1
+        ]
+        if other_lines and len(extracted) == 1:
+            return [other_lines[0], extracted[0]]
+        return extracted
     return [re.sub(r'[\ue000-\uf8ff]', '', line).strip() for line in raw_text.splitlines() if len(re.sub(r'[\ue000-\uf8ff]', '', line).strip()) > 2]
 
 @st.cache_data(ttl=86400)
@@ -290,16 +339,16 @@ def search_ev_chargers(path_tuple, radius_km, api_key, ocm_key):
 
 with st.form("longdo_ev_form"):
     pasted_route = st.text_input(
-        "วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือรายชื่อจุดแวะจาก Google Maps:",
+        "วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือพิมพ์ชื่อสถานที่/พิกัดปลายทาง:",
         value=st.session_state.active_route_text,
-        placeholder="แตะค้างแล้วกดวางลิงก์ https://maps.app.goo.gl/... หรือกดปุ่มเป้าเล็ง GPS ด้านบน"
+        placeholder="วางลิงก์ Google Maps หรือพิมพ์ชื่อปลายทาง (เช่น หัวหิน, พัทยา, 12.568, 99.957)"
     )
     c1, c2, c3, c4 = st.columns(4)
     battery_kwh = c1.number_input("แบตเตอรี่ (kWh)", value=59.93, step=1.0)
     start_soc = c2.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=80, step=5)
     wh_per_km = c3.number_input("กินไฟ (Wh/กม.)", value=165, step=5)
     search_radius = c4.selectbox("รัศมีค้นหาจุดชาร์จ (กม.)", [3, 5, 10, 15], index=1)
-    submitted_route = st.form_submit_button("🔍 คำนวณตามลิงก์เส้นทาง", use_container_width=True)
+    submitted_route = st.form_submit_button("🔍 คำนวณตามลิงก์เส้นทาง / ปลายทาง", use_container_width=True)
 
 if submitted_route:
     st.session_state.active_route_text = pasted_route.strip()
@@ -360,17 +409,39 @@ else:
     if len(stops_list) == 1:
         if user_gps:
             stops_list = [f"{user_gps[0]}, {user_gps[1]}", stops_list[0]]
-            st.caption("🧭 ตรวจพบลิงก์จุดหมายปลายทางเดียว ระบบใช้ **ตำแหน่ง GPS ปัจจุบันของคุณ** เป็นจุดเริ่มต้นให้อัตโนมัติ")
+            st.caption("🧭 ตรวจพบจุดหมายปลายทางเดียว ระบบใช้ **ตำแหน่ง GPS ปัจจุบันของคุณ** เป็นจุดเริ่มต้นให้อัตโนมัติ")
         else:
-            st.warning("⚠️ ลิงก์นี้มีเพียงพิกัดจุดหมายปลายทางเดียว กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบนเพื่อใช้ตำแหน่งปัจจุบันของคุณเป็นจุดเริ่มต้น หรือเลือกจุดเริ่มต้นด้านล่าง:")
+            st.warning("⚠️ ลิงก์นี้มีเพียงจุดหมายปลายทางเดียว กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบน หรือระบุจุดเริ่มต้นด้านล่าง:")
             with st.form("fallback_origin_form"):
-                manual_origin = st.text_input("พิมพ์ชื่อจุดเริ่มต้น (เช่น สุขุมวิท 85, เซ็นทรัลเวิลด์, สนามบินสุวรรณภูมิ):", placeholder="ระบุจุดเริ่มต้นการเดินทาง...")
+                manual_origin = st.text_input("พิมพ์ชื่อจุดเริ่มต้น (เช่น สุขุมวิท 85, บางจาก):", placeholder="ระบุจุดเริ่มต้นการเดินทาง...")
                 if st.form_submit_button("🚗 คำนวณเส้นทางจากจุดเริ่มต้นนี้", use_container_width=True) and manual_origin.strip():
                     st.session_state.active_route_text = f"{manual_origin.strip()}\n{stops_list[0]}"
                     st.rerun()
             st.stop()
     elif len(stops_list) < 1:
-        st.warning("⚠️ ไม่พบพิกัดหรือชื่อสถานที่ในลิงก์นี้ กรุณาลองคัดลอกลิงก์จาก Google Maps อีกครั้ง")
+        st.warning(
+            "⚠️ **ลิงก์สั้นรูปแบบ `?g_st=im` จาก iPhone ถูก Google บล็อกการดึงพิกัดอัตโนมัติบนเซิร์ฟเวอร์**\n\n"
+            "**วิธีแก้แบบง่าย (เลือกอย่างใดอย่างหนึ่ง):**\n"
+            "1. กดเปิดลิงก์ใน Safari/Chrome บนมือถือ แล้วแตะค้างที่หมุดเพื่อคัดลอก **ตัวเลขพิกัด (เช่น `12.568, 99.957`)** มาวาง\n"
+            "2. หรือ **พิมพ์ชื่อสถานที่ / พิกัดปลายทาง** ลงในช่องด้านล่างนี้เพื่อคำนวณจาก GPS ปัจจุบันทันที:"
+        )
+        with st.form("manual_dest_form"):
+            col_d1, col_d2 = st.columns(2)
+            m_orig = col_d1.text_input(
+                "จุดเริ่มต้น (ว่างไว้ได้หากกด GPS ด้านบนแล้ว):",
+                value=f"{user_gps[0]}, {user_gps[1]}" if user_gps else "",
+                placeholder="เช่น สุขุมวิท 85 หรือกดปุ่ม GPS ด้านบน"
+            )
+            m_dest = col_d2.text_input(
+                "ชื่อสถานที่ หรือ พิกัดปลายทาง:",
+                placeholder="เช่น บ้านชาร์จหัวหิน 52 หรือ 12.5701, 99.9582"
+            )
+            if st.form_submit_button("🚀 คำนวณเส้นทางทันที", use_container_width=True) and m_dest.strip():
+                if m_orig.strip():
+                    st.session_state.active_route_text = f"{m_orig.strip()}\n{m_dest.strip()}"
+                else:
+                    st.session_state.active_route_text = m_dest.strip()
+                st.rerun()
         st.stop()
 
     if st.session_state.reverse_route:
@@ -512,7 +583,6 @@ if st_data:
     else:
         st.warning("💡 กดปุ่มไอคอนเป้าเล็ง (GPS) ข้างหัวข้อด้านบน หากต้องการให้คำนวณระยะทางและวาดเส้นทางจากตำแหน่งปัจจุบันของคุณไปยังสถานีนี้")
 
-# ตรวจสอบประเภทวันและเวลาที่คาดว่าจะถึงตู้ชาร์จแบบอัตโนมัติ (TOU)
 tz_bkk = timezone(timedelta(hours=7))
 arrival_dt = datetime.now(tz_bkk) + timedelta(seconds=travel_sec_to_station)
 thai_days = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"]
@@ -529,7 +599,6 @@ else:
 
 period_label = "🌙 Off-Peak (อัตราประหยัด)" if is_off_peak else "☀️ On-Peak (อัตราปกติ)"
 
-# เลือกสูตรและอัตราค่าบริการอัปเดตปี 2569 ตามสถานีที่เลือก + ช่วงเวลาอัตโนมัติ
 default_kw = 85.0
 station_conn_display = "🔌 กำหนดค่าหัวชาร์จและกำลังไฟด้วยตนเอง"
 t_low = selected_station.lower()
@@ -598,7 +667,6 @@ r3.metric("ประมาณการค่าไฟสุทธิ", f"{est_co
 if selected_nav_url:
     st.link_button(f"🚗 กดนำทางไปยัง {selected_station} ใน Google Maps", selected_nav_url, use_container_width=True)
 
-# --- ส่วนแสดงผลหน้าจอตู้ชาร์จ EV & ระบบคิดค่าใช้จ่าย ---
 st.divider()
 st.subheader("🖥️ หน้าจอจำลองตู้ชาร์จ EV & สรุปค่าใช้จ่าย")
 
