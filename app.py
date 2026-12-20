@@ -227,13 +227,29 @@ gmaps_live = "https://" + "www.google" + f".com/maps/search/EV+charging+station/
 st.link_button("🔎 เช็กจุดชาร์จทั้งหมดในพื้นที่นี้บน Google Maps (อัปเดตเรียลไทม์)", gmaps_live, use_container_width=True)
 
 st.divider()
-st.subheader("🔋 เลือกสถานีชาร์จ & คำนวณเวลา/ค่าไฟ")
+st.subheader("🔋 เลือกสถานีชาร์จ & คำนวณเวลา/ค่าไฟ (Peak / Off-Peak)")
+
+# คำนวณช่วงเวลาอัตโนมัติจากเวลาปัจจุบัน (เขตเวลาไทย UTC+7) + เวลาเดินทาง
+from datetime import datetime, timezone, timedelta
+tz_bkk = timezone(timedelta(hours=7))
+arrival_dt = datetime.now(tz_bkk) + timedelta(seconds=dur_sec)
+is_weekend = arrival_dt.weekday() >= 5  # เสาร์=5, อาทิตย์=6
+is_off_peak_time = (arrival_dt.hour >= 22 or arrival_dt.hour < 9) or is_weekend
+auto_period = "🌙 Off-Peak (กลางคืน / เสาร์-อาทิตย์)" if is_off_peak_time else "☀️ On-Peak (จ.-ศ. 09:00-22:00)"
+
+time_mode = st.radio(
+    f"ช่วงเวลาชาร์จ (คาดว่าถึงปลายทาง ~{arrival_dt.strftime('%H:%M น.')} | ระบบประเมินเป็น {auto_period}):",
+    ["อัตโนมัติตามเวลาถึง", "☀️ On-Peak (กลางวัน จ.-ศ.)", "🌙 Off-Peak (กลางคืน / วันหยุด)"],
+    horizontal=True
+)
+
+use_off_peak = is_off_peak_time if time_mode == "อัตโนมัติตามเวลาถึง" else ("Off-Peak" in time_mode)
 
 station_names = ["กำหนดค่าตู้ชาร์จเอง"] + [c["title"] for c in filtered_chargers]
-selected_station = st.selectbox("📍 เลือกสถานีชาร์จที่จะแวะ (ดึงสเปกหัวชาร์จอัตโนมัติ):", station_names)
+selected_station = st.selectbox("📍 เลือกสถานีชาร์จที่จะแวะ (ดึงสเปกหัวชาร์จและเรตค่าไฟอัตโนมัติ):", station_names)
 
 default_kw = 85.0
-default_rate = 7.5
+default_rate = 5.9 if use_off_peak else 7.5
 station_conn_display = "🔌 เลือกหัวชาร์จและกำลังไฟด้วยตนเอง"
 selected_nav_url = ""
 
@@ -247,11 +263,14 @@ if selected_station != "กำหนดค่าตู้ชาร์จเอ�
             default_kw = float(kw_match.group(1))
         elif "AC" in station_conn_display:
             default_kw = 7.4
+            
         t_low = selected_station.lower()
-        if any(k in t_low for k in ["elex", "egat", "pluz", "ptt", "ปตท", "igreen"]):
-            default_rate = 7.5
+        if any(k in t_low for k in ["elex", "egat", "igreen"]):
+            default_rate = 7.5  # ราคาคงที่ทั้งวัน
+        elif any(k in t_low for k in ["pluz", "ptt", "ปตท"]):
+            default_rate = 5.9 if use_off_peak else 7.5
         elif any(k in t_low for k in ["volta", "pea", "บางจาก"]):
-            default_rate = 7.9
+            default_rate = 5.5 if use_off_peak else 7.9
 
 st.info(f"**ข้อมูลหัวชาร์จของสถานีที่เลือก:** {station_conn_display}")
 
@@ -261,18 +280,21 @@ target_soc = cc2.number_input("ชาร์จกลับไปที่ (%)", 
 charger_kw = cc3.number_input("กำลังไฟตู้ชาร์จ (kW)", min_value=3.0, max_value=360.0, value=float(default_kw), step=5.0)
 rate_thb = cc4.number_input("ค่าไฟ (บาท/หน่วย)", min_value=1.0, max_value=15.0, value=float(default_rate), step=0.1)
 
+include_loss = st.checkbox("รวมค่าความสูญเสียพลังงานหน้าตู้ (Charging Loss +5% เพื่อความตรงกับบิลจริง)", value=True)
+
 need_pct = max(0.0, target_soc - current_soc_input)
-need_kwh = (need_pct / 100.0) * battery_kwh
+net_kwh = (need_pct / 100.0) * battery_kwh
+billed_kwh = net_kwh * 1.05 if include_loss else net_kwh
 
 actual_kw = min(charger_kw, 85.0) if charger_kw >= 25 else min(charger_kw, 7.4)
-charge_hours = need_kwh / (actual_kw * 0.90) if actual_kw > 0 else 0
+charge_hours = billed_kwh / (actual_kw * 0.92) if actual_kw > 0 else 0
 charge_mins = int(round(charge_hours * 60))
-est_cost = need_kwh * rate_thb
+est_cost = billed_kwh * rate_thb
 
 r1, r2, r3 = st.columns(3)
-r1.metric("พลังงานที่ต้องเติม", f"{need_kwh:.1f} kWh", f"+{need_pct:.0f}% (จาก {current_soc_input}% → {target_soc}%)")
+r1.metric("พลังงานที่ตัดมิเตอร์ตู้ชาร์จ", f"{billed_kwh:.1f} kWh", f"+{need_pct:.0f}% (เข้าแบตสุทธิ {net_kwh:.1f} kWh)")
 r2.metric("เวลาชาร์จโดยประมาณ", f"{charge_mins // 60} ชม. {charge_mins % 60} นาที" if charge_mins >= 60 else f"{charge_mins} นาที", f"รถรับไฟเฉลี่ย ~{actual_kw:.0f} kW")
-r3.metric("ประมาณการค่าไฟ", f"{est_cost:,.0f} บาท", f"เรต {rate_thb:.1f} บ./kWh")
+r3.metric("ประมาณการค่าไฟสุทธิ", f"{est_cost:,.0f} บาท", f"เรต {rate_thb:.1f} บ./kWh ({'Off-Peak' if use_off_peak else 'On-Peak'})")
 
 if selected_nav_url:
     st.link_button(f"🚗 กดนำทางไปยัง {selected_station} ใน Google Maps", selected_nav_url, use_container_width=True)
