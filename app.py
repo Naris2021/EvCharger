@@ -89,3 +89,179 @@ def get_osrm_route(coords_tuple):
         r = res["routes"][0]
         return [(c[1], c[0]) for c in r["geometry"]["coordinates"]], r["distance"] / 1000.0, r["duration"]
     return [], 0, 0
+    def infer_connector_info(title, ocm_specs):
+    """จับคู่สเปกหัวชาร์จจากฐานข้อมูลหรือวิเคราะห์จากค่ายผู้ให้บริการในไทย"""
+    if ocm_specs:
+        return ocm_specs
+    
+    t = title.lower()
+    if any(k in t for k in ["elex", "egat"]):
+        return "⚡ DC Fast Charge: CCS2 (120-180 kW)"
+    elif any(k in t for k in ["pluz", "ptt", "ปตท"]):
+        return "⚡ DC Fast Charge: CCS2 / AC Type 2 (25-120 kW)"
+    elif any(k in t for k in ["volta", "pea", "บางจาก"]):
+        return "⚡ DC Fast Charge: CCS2 / CHAdeMO / Type 2 (50 kW)"
+    elif any(k in t for k in ["igreen", "บ้านชาร์จ"]):
+        return "⚡ DC Fast Charge: CCS2 (60-120 kW)"
+    elif any(k in t for k in ["ea anywhere", "supercharger", "tesla", "byd", "rever", "mg", "gwm", "neta"]):
+        return "⚡ DC Fast Charge: CCS2 / AC Type 2"
+    elif any(k in t for k in ["mea", "evolt", "sharge", "on-ion", "โรงแรม", "resort", "hotel", "คอนโด"]):
+        return "🔌 AC Charger: Type 2 (7.4 - 22 kW)"
+    return "🔌 CCS2 / Type 2 (ตรวจสอบกำลังไฟหน้าตู้)"
+
+@st.cache_data(ttl=3600)
+def get_ocm_specs_along_route(path_tuple, radius_km, ocm_key):
+    """ดึงข้อมูลหัวชาร์จและกำลังไฟ (kW) จาก Open Charge Map มาเตรียมจับคู่"""
+    specs_list = []
+    if not ocm_key:
+        return specs_list
+    ocm_url = "https://" + "api.openchargemap" + ".io/v3/poi/"
+    for lat, lon in path_tuple[::max(1, len(path_tuple) // 10)]:
+        params = {"output": "json", "countrycode": "TH", "latitude": lat, "longitude": lon, "distance": radius_km, "distanceunit": "KM", "maxresults": 20, "key": ocm_key}
+        try:
+            for item in requests.get(ocm_url, params=params, timeout=8).json():
+                addr = item.get("AddressInfo", {})
+                clat, clng = addr.get("Latitude"), addr.get("Longitude")
+                conns = item.get("Connections", [])
+                if clat and clng and conns:
+                    conn_texts = []
+                    for c in conns:
+                        ctype = c.get("ConnectionType", {}).get("Title", "")
+                        kw = c.get("PowerKW")
+                        if ctype:
+                            conn_texts.append(f"{ctype} ({kw} kW)" if kw else ctype)
+                    if conn_texts:
+                        specs_list.append((clat, clng, "⚡ " + ", ".join(sorted(set(conn_texts)))))
+        except Exception:
+            pass
+    return specs_list
+
+@st.cache_data(ttl=3600)
+def search_ev_chargers_longdo(path_tuple, radius_km, api_key, ocm_key):
+    search_url = "https://" + "search.longdo" + ".com/mapsearch/json/search"
+    samples = path_tuple[::max(1, len(path_tuple) // 12)]
+    results, seen_ids = [], set()
+    ocm_specs = get_ocm_specs_along_route(path_tuple, radius_km, ocm_key)
+
+    for lat, lon in samples:
+        for kw in ["สถานีชาร์จ", "EV Station", "EleX", "PEA VOLTA", "iGreen", "EA Anywhere"]:
+            try:
+                params = {"keyword": kw, "lat": lat, "lon": lon, "span": f"{radius_km}km", "limit": 10, "key": api_key}
+                for item in requests.get(search_url, params=params, timeout=8).json().get("data", []):
+                    pid = item.get("id") or item.get("name")
+                    if pid and pid not in seen_ids:
+                        seen_ids.add(pid)
+                        clat, clng = float(item["lat"]), float(item["lon"])
+                        title = item.get("name", "สถานีชาร์จ EV")
+                        
+                        # จับคู่สเปกจาก OCM หากอยู่ในรัศมี ~300 เมตร (0.003 องศา)
+                        matched_spec = ""
+                        for olat, olng, ospec in ocm_specs:
+                            if abs(clat - olat) < 0.003 and abs(clng - olng) < 0.003:
+                                matched_spec = ospec
+                                break
+                        
+                        connector_detail = infer_connector_info(title, matched_spec)
+                        results.append({
+                            "title": title,
+                            "lat": clat,
+                            "lng": clng,
+                            "connector": connector_detail,
+                            "address": item.get("address", "")
+                        })
+            except Exception:
+                pass
+    return results
+
+with st.form("longdo_ev_form"):
+    pasted_route = st.text_input(
+        "วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือรายชื่อจุดแวะจาก Google Maps:",
+        value="",
+        placeholder="แตะค้างแล้วกดวางลิงก์ https://goo.gl..."
+    )
+    c1, c2, c3, c4 = st.columns(4)
+    battery_kwh = c1.number_input("แบตเตอรี่ (kWh)", value=59.93, step=1.0)
+    start_soc = c2.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=80, step=5)
+    wh_per_km = c3.number_input("กินไฟ (Wh/กม.)", value=165, step=5)
+    search_radius = c4.selectbox("รัศมีค้นหาจุดชาร์จ (กม.)", [3, 5, 10, 15], index=1)
+    st.form_submit_button("🔍 คำนวณเส้นทางและค้นหาจุดชาร์จ", use_container_width=True)
+
+if not pasted_route.strip():
+    st.info("👆 วางลิงก์จาก Google Maps ด้านบน แล้วกดปุ่ม **คำนวณเส้นทางและค้นหาจุดชาร์จ**")
+    st.stop()
+
+stops_list = parse_user_input(pasted_route)
+if len(stops_list) < 2:
+    st.warning("⚠️ ไม่พบจุดเริ่มต้นและปลายทางครบ 2 จุดในลิงก์นี้")
+    st.stop()
+
+with st.spinner("กำลังแกะเส้นทาง ค้นหาสถานีชาร์จ และตรวจสอบประเภทหัวชาร์จ..."):
+    resolved = [(i, txt, pt, m) for i, txt in enumerate(stops_list, 1) for pt, m in [search_longdo_place(txt, LONGDO_KEY)] if pt]
+    if len(resolved) < 2:
+        st.error("❌ ค้นหาพิกัดได้ไม่ครบ 2 จุด กรุณาตรวจสอบลิงก์หรือชื่อสถานที่")
+        st.stop()
+
+    path, dist_km, dur_sec = get_osrm_route(tuple(x[2] for x in resolved))
+    if not path:
+        st.error("❌ ไม่สามารถคำนวณเส้นทางได้")
+        st.stop()
+
+    chargers = search_ev_chargers_longdo(tuple(path), search_radius, LONGDO_KEY, OCM_KEY)
+
+used_kwh = (dist_km * wh_per_km) / 1000.0
+remain_pct = max(0.0, start_soc - (used_kwh / battery_kwh) * 100.0)
+hrs, mins = int(dur_sec // 3600), int((dur_sec % 3600) // 60)
+
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("ระยะทางรวม", f"{dist_km:.1f} กม.")
+m2.metric("เวลาเดินทาง", f"{hrs} ชม. {mins} นาที" if hrs > 0 else f"{mins} นาที")
+m3.metric("แบตคงเหลือ", f"{remain_pct:.0f}%", f"-{used_kwh:.1f} kWh")
+m4.metric("จุดชาร์จที่พบ", f"{len(chargers)} แห่ง")
+
+m = folium.Map(location=path[len(path)//2], zoom_start=10)
+folium.PolyLine(path, color="#2563eb", weight=5, opacity=0.85).add_to(m)
+
+for idx, name, pt, matched in resolved:
+    color = "blue" if idx == 1 else ("red" if idx == len(resolved) else "cadetblue")
+    folium.Marker(location=pt, popup=f"จุดที่ {idx}: {matched}", tooltip=f"จุดที่ {idx}: {matched}", icon=folium.Icon(color=color)).add_to(m)
+
+rows = []
+nav_prefix = "https://" + "www.google" + ".com/maps/dir/?api=1&destination="
+
+for c in chargers:
+    lat, lng, title, conn_info = c["lat"], c["lng"], c["title"], c["connector"]
+    nav_url = f"{nav_prefix}{lat},{lng}"
+    is_dc = "DC" in conn_info or "CCS" in conn_info
+    folium.CircleMarker(
+        location=(lat, lng),
+        radius=9,
+        color="#ffffff",
+        weight=2,
+        fill=True,
+        fill_color="#10b981" if is_dc else "#f59e0b",
+        fill_opacity=0.95,
+        popup=f"{title} | {conn_info}",
+        tooltip=f"{title} ({conn_info})"
+    ).add_to(m)
+    rows.append({
+        "สถานีชาร์จ": title,
+        "ประเภทหัวชาร์จ / กำลังไฟ": conn_info,
+        "ที่อยู่": c["address"],
+        "นำทาง": nav_url
+    })
+
+st_folium(m, use_container_width=True, height=500)
+
+if rows:
+    st.subheader("⚡ รายชื่อสถานีชาร์จและประเภทหัวชาร์จตามแนวเส้นทาง")
+    st.dataframe(
+        rows,
+        column_config={"นำทาง": st.column_config.LinkColumn("นำทาง", display_text="เปิด Google Maps")},
+        use_container_width=True,
+        hide_index=True
+    )
+
+mid_lat, mid_lng = path[len(path)//2]
+gmaps_live = "https://" + "www.google" + f".com/maps/search/EV+charging+station/@{mid_lat},{mid_lng},11z"
+st.link_button("🔎 เช็กจุดชาร์จทั้งหมดในพื้นที่นี้บน Google Maps (อัปเดตเรียลไทม์)", gmaps_live, use_container_width=True)
+
