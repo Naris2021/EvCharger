@@ -21,41 +21,36 @@ if not LONGDO_KEY:
     st.error("⚠️ กรุณาใส่ LONGDO_API_KEY ใน Streamlit Secrets ก่อนใช้งาน")
     st.stop()
 
-# จัดให้ปุ่ม GPS วางต่อท้ายคำว่า Charger ทันที (แม้บนหน้าจอมือถือ)
 st.markdown("""
     <style>
-        div[data-testid="stHorizontalBlock"]:has(.inline-title) {
+        div[data-testid="stHorizontalBlock"]:has(.ev-inline-header) {
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
             align-items: center !important;
             justify-content: flex-start !important;
-            gap: 10px !important;
+            gap: 8px !important;
         }
-        div[data-testid="stHorizontalBlock"]:has(.inline-title) > div[data-testid="column"]:first-child {
-            width: auto !important;
-            flex: 0 1 auto !important;
-            min-width: unset !important;
-        }
-        div[data-testid="stHorizontalBlock"]:has(.inline-title) > div[data-testid="column"]:nth-child(2) {
-            width: auto !important;
+        div[data-testid="stHorizontalBlock"]:has(.ev-inline-header) > div[data-testid="stColumn"] {
+            width: fit-content !important;
             flex: 0 0 auto !important;
-            min-width: unset !important;
+            min-width: 0 !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.ev-inline-header) iframe {
+            width: 42px !important;
+            height: 42px !important;
+            display: block !important;
         }
     </style>
 """, unsafe_allow_html=True)
 
-head_col1, head_col2 = st.columns([1, 1])
-with head_col1:
-    st.markdown('<h3 class="inline-title" style="margin:0; padding:0; white-space:nowrap;">⚡ EV Thailand Route & Charger</h3>', unsafe_allow_html=True)
-with head_col2:
+h_col1, h_col2 = st.columns([1, 1])
+with h_col1:
+    st.markdown('<h3 class="ev-inline-header" style="margin:0; padding:0; font-size: 1.25rem; white-space:nowrap;">⚡ EV Thailand Route & Charger</h3>', unsafe_allow_html=True)
+with h_col2:
     loc = streamlit_geolocation() if HAS_GEO else None
 
 user_gps = (loc["latitude"], loc["longitude"]) if loc and loc.get("latitude") else None
-if user_gps:
-    st.caption(f"📍 พิกัดปัจจุบัน: `{user_gps[0]:.5f}, {user_gps[1]:.5f}`")
-
-
 
 def extract_from_gmaps_link(url):
     url = url.strip()
@@ -328,7 +323,7 @@ if st_data and user_gps:
         folium.Marker(location=(st_data["lat"], st_data["lng"]), tooltip=f"⚡ {selected_station}", icon=folium.Icon(color="red", icon="flash")).add_to(m_sub)
         st_folium(m_sub, use_container_width=True, height=350, key="sub_route_map")
 elif st_data and not user_gps:
-    st.warning("💡 กดปุ่มไอคอนเป้าเล็ง (GPS) ด้านบนสุดของหน้าเว็บ หากต้องการให้คำนวณระยะทางและวาดเส้นทางจากตำแหน่งปัจจุบันของคุณไปยังสถานีนี้")
+    st.warning("💡 กดปุ่มไอคอนเป้าเล็ง (GPS) ข้างหัวข้อด้านบน หากต้องการให้คำนวณระยะทางและวาดเส้นทางจากตำแหน่งปัจจุบันของคุณไปยังสถานีนี้")
 
 cc1, cc2, cc3, cc4 = st.columns(4)
 current_soc_input = cc1.number_input("แบตคงเหลือ ณ จุดชาร์จ (%)", min_value=1, max_value=99, value=est_soc_at_station, step=1)
