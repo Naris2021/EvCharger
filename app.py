@@ -90,36 +90,85 @@ def haversine_km(lat1, lon1, lat2, lon2):
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * r * math.asin(math.sqrt(a))
 
+def resolve_gmaps_short_url(url):
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept-Language": "th-TH,th;q=0.9,en;q=0.8",
+    }
+    try:
+        resp = requests.get(url, headers=headers, allow_redirects=True, timeout=12)
+        final_url = resp.url
+        if "google.com/maps" in final_url and ("/dir/" in final_url or "/place/" in final_url or "!1d" in final_url or "@" in final_url):
+            return final_url, resp.text
+        match_url = re.search(r'https://www\.google\.[^/]+/maps/[^"\'<>\s]+', resp.text)
+        if match_url:
+            expanded = html.unescape(match_url.group(0)) if "html" in globals() else match_url.group(0).replace("&amp;", "&")
+            return expanded, resp.text
+        return final_url, resp.text
+    except Exception:
+        return url, ""
+
 def extract_from_gmaps_link(url):
     url = url.strip()
-    if "goo.gl" in url:
-        try:
-            headers = {"User-Agent": "Mozilla/5.0"}
-            url = requests.get(url, headers=headers, allow_redirects=True, timeout=10).url
-        except Exception:
-            pass
+    html_body = ""
+    if "goo.gl" in url or "g.co" in url:
+        url, html_body = resolve_gmaps_short_url(url)
 
     items = []
+    # 1) พิกัดจุดแวะใน URL (!1d<lng>!2d<lat> หรือ !3d<lat>!4d<lng>)
     for lng, lat in re.findall(r'!1d(-?\d+\.\d+)!2d(-?\d+\.\d+)', url):
-        items.append(f"{lat}, {lng}")
+        pt = f"{lat}, {lng}"
+        if pt not in items:
+            items.append(pt)
 
-    if not items and "/dir/" in url:
-        dir_part = url.split("/dir/")[1].split("/@")[0].split("/data=")[0]
+    if not items:
+        for lat, lng in re.findall(r'!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)', url):
+            pt = f"{lat}, {lng}"
+            if pt not in items:
+                items.append(pt)
+
+    # 2) ชื่อสถานที่หรือพิกัดในเส้นทาง /dir/A/B/C
+    if "/dir/" in url:
+        dir_part = url.split("/dir/")[1].split("/@")[0].split("/data=")[0].split("?")[0]
+        dir_items = []
         for part in dir_part.split("/"):
             decoded = urllib.parse.unquote(part).replace("+", " ").strip()
-            if len(decoded) > 1:
-                items.append(decoded)
+            if len(decoded) > 1 and not decoded.startswith("@"):
+                dir_items.append(decoded)
+        if len(dir_items) >= 2 and len(items) < 2:
+            items = dir_items
 
+    # 3) กรณีลิงก์เป็นจุดหมายปลายทางเดียว (/place/...) หรือปักหมุดจุดเดียว
     if len(items) < 2:
+        place_names = []
+        if "/place/" in url:
+            p_part = url.split("/place/")[1].split("/")[0].split("?")[0]
+            decoded_p = urllib.parse.unquote(p_part).replace("+", " ").strip()
+            if len(decoded_p) > 1:
+                place_names.append(decoded_p)
+
         for lat, lng in re.findall(r'@(-?\d+\.\d+),(-?\d+\.\d+)', url):
-            items.append(f"{lat}, {lng}")
+            pt = f"{lat}, {lng}"
+            if pt not in items:
+                items.append(pt)
+
+        if not items and html_body:
+            for lat, lng in re.findall(r'!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)', html_body):
+                pt = f"{lat}, {lng}"
+                if pt not in items:
+                    items.append(pt)
+                    break
+
+        if not items and place_names:
+            items.extend(place_names)
 
     return items
 
 def parse_user_input(raw_text):
     raw_text = raw_text.strip()
-    if raw_text.startswith("http") and ("google." in raw_text or "goo.gl" in raw_text):
-        return extract_from_gmaps_link(raw_text)
+    url_match = re.search(r'https?://[^\s]+', raw_text)
+    if url_match and ("google." in url_match.group(0) or "goo.gl" in url_match.group(0) or "g.co" in url_match.group(0)):
+        return extract_from_gmaps_link(url_match.group(0))
     return [re.sub(r'[\ue000-\uf8ff]', '', line).strip() for line in raw_text.splitlines() if len(re.sub(r'[\ue000-\uf8ff]', '', line).strip()) > 2]
 
 @st.cache_data(ttl=86400)
@@ -245,7 +294,7 @@ with st.form("longdo_ev_form"):
     pasted_route = st.text_input(
         "วางลิงก์แชร์เส้นทาง (maps.app.goo.gl) หรือรายชื่อจุดแวะจาก Google Maps:",
         value=st.session_state.active_route_text,
-        placeholder="แตะค้างแล้วกดวางลิงก์ https://goo.gl... หรือกดปุ่มเป้าเล็ง GPS ด้านบน"
+        placeholder="แตะค้างแล้วกดวางลิงก์ https://maps.app.goo.gl/... หรือกดปุ่มเป้าเล็ง GPS ด้านบน"
     )
     c1, c2, c3, c4 = st.columns(4)
     battery_kwh = c1.number_input("แบตเตอรี่ (kWh)", value=59.93, step=1.0)
@@ -263,7 +312,6 @@ if submitted_route:
 
 has_route_input = bool(st.session_state.active_route_text)
 
-# แถบปุ่มควบคุมสลับโหมดอิสระ (ทำงานได้ทั้ง 2 ทาง ไม่ว่าจะกดอะไรก่อนหรือหลัง)
 ctrl_cols = st.columns(4)
 with ctrl_cols[0]:
     if st.button("📍 ใช้โหมด GPS รอบตัว", type="primary" if st.session_state.active_mode == "gps" else "secondary", use_container_width=True, disabled=(user_gps is None)):
@@ -310,8 +358,13 @@ if is_gps_only_mode:
 
 else:
     stops_list = parse_user_input(st.session_state.active_route_text)
-    if len(stops_list) < 2:
-        st.warning("⚠️ ไม่พบจุดเริ่มต้นและปลายทางครบ 2 จุดในลิงก์นี้")
+
+    # กรณีลิงก์แชร์มาจาก iOS (?g_st=im) เป็นหมุดจุดหมายปลายทางเดียว (1 จุด) และมีพิกัด GPS ปัจจุบัน -> ใช้ GPS เป็นต้นทางอัตโนมัติ
+    if len(stops_list) == 1 and user_gps:
+        stops_list = [f"{user_gps[0]}, {user_gps[1]}", stops_list[0]]
+        st.caption("🧭 ตรวจพบลิงก์ปักหมุดจุดหมายปลายทางเดียว ระบบจึงใช้ **ตำแหน่ง GPS ปัจจุบันของคุณ** เป็นจุดเริ่มต้นให้อัตโนมัติ")
+    elif len(stops_list) < 2:
+        st.warning("⚠️ ลิงก์นี้มีเพียงพิกัดจุดหมายปลายทางเดียว กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบนเพื่อใช้ตำแหน่งปัจจุบันของคุณเป็นจุดเริ่มต้น หรือวางลิงก์เส้นทางที่มีต้นทาง-ปลายทาง")
         st.stop()
 
     if st.session_state.reverse_route:
