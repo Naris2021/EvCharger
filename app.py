@@ -37,13 +37,22 @@ with st.expander("🔍 ค้นหาเส้นทางและตั้ง
     with col4:
         search_radius = st.selectbox("รัศมีค้นหาจากเส้นทาง (กม.)", [2, 3, 5, 10], index=1)
 
+# ประกอบ URL ใน Python เพื่อป้องกันการตัดทอนข้อความ
+leaflet_css = "https://" + "https://unpkg.com"
+leaflet_js = "https://" + "https://unpkg.com"
+tile_url = "https://" + "{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+nominatim_base = "https://" + "nominatim.openstreetmap.org/search"
+osrm_base = "https://" + "router.project-osrm.org/route/v1/driving/"
+ocm_base = "https://" + "api.openchargemap.io/v3/poi/"
+gmaps_base = "https://" + "https://google.com"
+
 map_html = f"""
 <!DOCTYPE html>
 <html>
 <head>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="stylesheet" href="https://unpkg.com" />
-  <script src="https://unpkg.com"></script>
+  <link rel="stylesheet" href="{leaflet_css}" />
+  <script src="{leaflet_js}"></script>
   <style>
     body {{ margin: 0; padding: 0; font-family: sans-serif; }}
     #status {{ background: #0f172a; color: #f8fafc; padding: 10px 14px; font-size: 13px; border-radius: 8px 8px 0 0; }}
@@ -65,12 +74,12 @@ map_html = f"""
   const RADIUS_KM = {search_radius};
 
   const map = L.map('map').setView([13.7563, 100.5018], 7);
-  L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+  L.tileLayer('{tile_url}', {{
     attribution: '&copy; OpenStreetMap contributors'
   }}).addTo(map);
 
   async function geocode(place) {{
-    const url = `https://openstreetmap.org{{encodeURIComponent(place)}}&countrycodes=th&limit=1`;
+    const url = `{nominatim_base}?format=json&q=${{encodeURIComponent(place)}}&countrycodes=th&limit=1`;
     const res = await fetch(url);
     const data = await res.json();
     if (data && data.length > 0) {{
@@ -99,7 +108,7 @@ map_html = f"""
       L.marker([end.lat, end.lon]).addTo(map).bindPopup("<b>ปลายทาง:</b> " + DEST_TEXT);
 
       statusEl.innerText = "กำลังคำนวณเส้นทาง...";
-      const routeUrl = `https://project-osrm.org{{start.lon}},${{start.lat}};${{end.lon}},${{end.lat}}?overview=full&geometries=geojson`;
+      const routeUrl = `{osrm_base}${{start.lon}},${{start.lat}};${{end.lon}},${{end.lat}}?overview=full&geometries=geojson`;
       const routeRes = await fetch(routeUrl);
       const routeData = await routeRes.json();
 
@@ -122,7 +131,7 @@ map_html = f"""
       await findChargers(coords, distanceKm, timeText);
 
     }} catch (err) {{
-      statusEl.innerText = "❌ เกิดข้อผิดพลาดในการเชื่อมต่อ: " + err.message;
+      statusEl.innerText = "❌ เกิดข้อผิดพลาด: " + err.message;
       console.error(err);
     }}
   }}
@@ -133,24 +142,15 @@ map_html = f"""
     const samplePoints = coords.filter((_, index) => index % step === 0);
     const addedIds = new Set();
 
-    const greenIcon = new L.Icon({{
-      iconUrl: 'https://githubusercontent.com',
-      shadowUrl: 'https://cloudflare.com',
-      iconSize:,
-      iconAnchor:,
-      popupAnchor: [1, -34],
-      shadowSize: [41, 41]
-    }});
-
     for (const pt of samplePoints) {{
-      const url = `https://openchargemap.io{{pt[0]}}&longitude=${{pt[1]}}&distance=${{RADIUS_KM}}&distanceunit=KM&maxresults=15${{levelParam}}&key=${{OCM_API_KEY}}`;
+      const url = `{ocm_base}?output=json&countrycode=TH&latitude=${{pt[0]}}&longitude=${{pt[1]}}&distance=${{RADIUS_KM}}&distanceunit=KM&maxresults=15${{levelParam}}&key=${{OCM_API_KEY}}`;
       try {{
         const res = await fetch(url);
         const chargers = await res.json();
         chargers.forEach(c => {{
           if (!addedIds.has(c.ID)) {{
             addedIds.add(c.ID);
-            addChargerMarker(c, greenIcon);
+            addChargerMarker(c);
           }}
         }});
       }} catch (err) {{
@@ -160,7 +160,7 @@ map_html = f"""
     document.getElementById("status").innerText = `🛣️ ${{distanceKm}} กม. (${{timeText}}) | ⚡ พบ ${{addedIds.size}} สถานีชาร์จ`;
   }}
 
-  function addChargerMarker(charger, icon) {{
+  function addChargerMarker(charger) {{
     const lat = charger.AddressInfo.Latitude;
     const lng = charger.AddressInfo.Longitude;
     const title = charger.AddressInfo.Title;
@@ -175,7 +175,7 @@ map_html = f"""
     }}
     const powerText = maxKw > 0 ? `${{maxKw}} kW` : "ไม่ระบุ kW";
     const uniqueConns = [...new Set(connTypes)].join(", ") || "ไม่ระบุหัวชาร์จ";
-    const gmapsUrl = `https://google.com{{lat}},${{lng}}`;
+    const gmapsUrl = `{gmaps_base}${{lat}},${{lng}}`;
 
     const popupHtml = `
       <div class="info-box">
@@ -187,7 +187,16 @@ map_html = f"""
       </div>
     `;
 
-    L.marker([lat, lng], {{ icon: icon }}).addTo(map).bindPopup(popupHtml);
+    // วาดจุดสีเขียว (DC เร็ว >= 50kW) หรือสีส้ม (< 50kW) บนแผนที่โดยตรง
+    const markerColor = maxKw >= 50 ? '#10b981' : '#f59e0b';
+    L.circleMarker([lat, lng], {{
+      radius: 9,
+      fillColor: markerColor,
+      color: '#ffffff',
+      weight: 2,
+      opacity: 1,
+      fillOpacity: 0.9
+    }}).addTo(map).bindPopup(popupHtml);
   }}
 
   runPlanner();
