@@ -25,20 +25,33 @@ def geocode_stop(text):
 
     cleaned = re.sub(r'[A-Z0-9]{4}\+[A-Z0-9]{2,3}', '', text)
     cleaned = re.sub(r'\b\d{5}\b', '', cleaned)
-    cleaned = re.sub(r'เลขที่\s*\d+\/\d+|เลขที่\s*\d+|\d+\/\d+|หมู่ที่?\s*\d+', '', cleaned).strip()
+    cleaned = re.sub(r'เลขที่\s*\d+\/\d+|เลขที่\s*\d+|\d+\/\d+|หมู่ที่?\s*\d+|\b\d+\b', '', cleaned).strip()
 
     candidates = [cleaned]
-    tam_match = re.search(r'(แขวง|ตำบล|ต\.)\s*([^\s]+).*?(เขต|อำเภอ|อ\.|เมือง)\s*([^\s]+)', cleaned)
-    if tam_match:
-        candidates.append(f"{tam_match.group(2)} {tam_match.group(4)}")
-        candidates.append(f"{tam_match.group(4)}")
+    
+    # สกัดคำระดับ ตำบล อำเภอ จังหวัด
+    tam = re.search(r'(?:แขวง|ตำบล|ต\.)\s*([ก-๙]+)', text)
+    amp = re.search(r'(?:เขต|อำเภอ|อ\.)\s*([ก-๙]+)', text)
+    prov = re.search(r'(กรุงเทพมหานคร|ประจวบคีรีขันธ์|เพชรบุรี|สมุทรสงคราม|สมุทรสาคร|ชุมพร)', text)
+    p_name = prov.group(1) if prov else ""
 
-    headers = {"User-Agent": "EvAutoCharger/10.0"}
-    base_url = "https://openstreetmap.org"
+    if tam and p_name:
+        candidates.append(f"{tam.group(1)} {p_name}")
+    if amp and p_name:
+        candidates.append(f"{amp.group(1)} {p_name}")
+    if "เกาะหลัก" in text:
+        candidates.append("เกาะหลัก ประจวบคีรีขันธ์")
+    if "คลองวาฬ" in text:
+        candidates.append("คลองวาฬ ประจวบคีรีขันธ์")
+    if "ทับสะแก" in text:
+        candidates.append("ทับสะแก ประจวบคีรีขันธ์")
+
+    headers = {"User-Agent": "EvAutoCharger/11.0"}
+    base_url = "https://" + "nominatim.openstreetmap" + ".org/search"
 
     for q in dict.fromkeys(candidates):
         q = q.strip()
-        if not q:
+        if not q or len(q) < 3:
             continue
         try:
             res = requests.get(base_url, params={"q": q, "format": "json", "countrycodes": "th", "limit": 1}, headers=headers, timeout=8)
@@ -53,7 +66,7 @@ def geocode_stop(text):
 @st.cache_data(ttl=3600)
 def get_osrm_route(coords_tuple):
     osrm_coords = ";".join([f"{lon},{lat}" for lat, lon in coords_tuple])
-    url = f"https://project-osrm.org{osrm_coords}?overview=full&geometries=geojson"
+    url = "https://" + "router.project-osrm" + f".org/route/v1/driving/{osrm_coords}?overview=full&geometries=geojson"
     res = requests.get(url, timeout=15).json()
     if res.get("routes"):
         r = res["routes"][0]
@@ -73,7 +86,7 @@ def auto_discover_chargers(path_tuple, radius_km, dc_only, ocm_key):
     max_deg = radius_km / 111.0
 
     # 1. OpenStreetMap Overpass API
-    overpass_url = "https://overpass-api.de"
+    overpass_url = "https://" + "overpass-api" + ".de/api/interpreter"
     bbox = f"{min_lat},{min_lng},{max_lat},{max_lng}"
     query = f'[out:json][timeout:20];(nwr["amenity"="charging_station"]({bbox});nwr["name"~"EleX|VOLTA|PluZ|EA Anywhere|EV Station",i]({bbox}););out center;'
     try:
@@ -97,7 +110,7 @@ def auto_discover_chargers(path_tuple, radius_km, dc_only, ocm_key):
 
     # 2. Open Charge Map API
     if ocm_key:
-        ocm_url = "https://openchargemap.io"
+        ocm_url = "https://" + "api.openchargemap" + ".io/v3/poi/"
         for lat, lon in path_tuple[::max(1, len(path_tuple) // 12)]:
             params = {"output": "json", "countrycode": "TH", "latitude": lat, "longitude": lon, "distance": radius_km, "distanceunit": "KM", "maxresults": 15, "key": ocm_key}
             if dc_only:
@@ -167,9 +180,10 @@ for idx, name, pt, q in resolved:
     folium.Marker(location=pt, popup=f"จุดที่ {idx}: {name}", tooltip=f"จุดที่ {idx}", icon=folium.Icon(color=color)).add_to(m)
 
 rows = []
+nav_prefix = "https://" + "www.google" + ".com/maps/dir/?api=1&destination="
 for c in chargers:
     lat, lng, title, pwr = c["lat"], c["lng"], c["title"], c["power"]
-    nav_url = f"https://google.com{lat},{lng}"
+    nav_url = f"{nav_prefix}{lat},{lng}"
     folium.CircleMarker(location=(lat, lng), radius=9, color="#ffffff", weight=2, fill=True, fill_color="#10b981", fill_opacity=0.95, popup=f"{title} ({pwr})", tooltip=f"{title} ({pwr})").add_to(m)
     rows.append({"สถานีชาร์จ": title, "กำลังไฟ / ประเภท": pwr, "แหล่งข้อมูล": c["source"], "นำทาง": nav_url})
 
@@ -180,5 +194,5 @@ if rows:
     st.dataframe(rows, column_config={"นำทาง": st.column_config.LinkColumn("นำทาง", display_text="เปิด Google Maps")}, use_container_width=True, hide_index=True)
 
 mid_lat, mid_lng = path[len(path)//2]
-gmaps_live = f"https://google.com@{mid_lat},{mid_lng},11z"
+gmaps_live = "https://" + "www.google" + f".com/maps/search/EV+charging+station/@{mid_lat},{mid_lng},11z"
 st.link_button("🔎 เช็กจุดชาร์จทั้งหมดในพื้นที่นี้บน Google Maps (อัปเดตเรียลไทม์)", gmaps_live, use_container_width=True)
