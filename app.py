@@ -4,141 +4,131 @@ import folium
 import streamlit as st
 from streamlit_folium import st_folium
 
-st.set_page_config(page_title="EV Smart Route Planner (Free)", page_icon="⚡", layout="wide")
-st.subheader("⚡ EV Smart Route & Battery Planner")
+st.set_page_config(page_title="EV Thailand Route & Charger", page_icon="⚡", layout="wide")
 
-def extract_coordinates(raw_text):
-    """ดึงตัวเลขพิกัด Lat, Lng ทั้งหมดจากข้อความที่วาง"""
-    coords = []
-    for line in raw_text.splitlines():
-        match = re.search(r'(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)', line)
-        if match:
-            coords.append((float(match.group(1)), float(match.group(2))))
-    return coords
+LONGDO_KEY = st.secrets.get("LONGDO_API_KEY", "")
+if not LONGDO_KEY:
+    st.error("⚠️ กรุณาใส่ LONGDO_API_KEY ใน Streamlit Secrets ก่อนใช้งาน")
+    st.stop()
+
+st.subheader("⚡ EV Thailand Route & Charger")
+
+def clean_gmaps_lines(raw_text):
+    return [re.sub(r'[\ue000-\uf8ff]', '', line).strip() for line in raw_text.splitlines() if len(re.sub(r'[\ue000-\uf8ff]', '', line).strip()) > 2]
+
+@st.cache_data(ttl=86400)
+def search_longdo_place(text, api_key):
+    coord_match = re.search(r'(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)', text)
+    if coord_match:
+        return (float(coord_match.group(1)), float(coord_match.group(2))), "พิกัดตรง"
+
+    cleaned = re.sub(r'[A-Z0-9]{4}\+[A-Z0-9]{2,3}|\b\d{5}\b', '', text).strip()
+    words = cleaned.split()
+    short_name = " ".join(words[:3]) if len(words) > 3 else cleaned
+    search_url = "https://" + "search.longdo" + ".com/mapsearch/json/search"
+    
+    for q in dict.fromkeys([cleaned, short_name]):
+        try:
+            res = requests.get(search_url, params={"keyword": q, "limit": 1, "key": api_key}, timeout=8).json()
+            if res.get("data"):
+                item = res["data"][0]
+                return (float(item["lat"]), float(item["lon"])), item.get("name", q)
+        except Exception:
+            pass
+    return None, None
 
 @st.cache_data(ttl=3600)
 def get_osrm_route(coords_tuple):
     osrm_coords = ";".join([f"{lon},{lat}" for lat, lon in coords_tuple])
-    url = "https://" + "router.project-osrm" + f".org/route/v1/driving/{osrm_coords}?overview=full&geometries=geojson&steps=true"
+    url = "https://" + "router.project-osrm" + f".org/route/v1/driving/{osrm_coords}?overview=full&geometries=geojson"
     res = requests.get(url, timeout=15).json()
     if res.get("routes"):
         r = res["routes"][0]
-        path = [(c[1], c[0]) for c in r["geometry"]["coordinates"]]
-        return path, r["distance"] / 1000.0, r["duration"]
+        return [(c[1], c[0]) for c in r["geometry"]["coordinates"]], r["distance"] / 1000.0, r["duration"]
     return [], 0, 0
 
-def find_charging_checkpoints(path, total_dist_km, battery_kwh, start_soc, wh_per_km, target_min_soc=25):
-    """คำนวณพิกัดบนเส้นทางที่แบตเตอรี่จะลดลงถึงจุดที่ต้องแวะชาร์จ"""
-    if not path or total_dist_km <= 0:
-        return []
-    
-    checkpoints = []
-    current_soc = start_soc
-    km_per_pct = (battery_kwh * 1000.0 / wh_per_km) / 100.0
-    
-    total_points = len(path)
-    step_km = total_dist_km / total_points
-    accumulated_km = 0.0
-    
-    for i in range(1, total_points):
-        accumulated_km += step_km
-        current_soc = start_soc - (accumulated_km / km_per_pct)
-        
-        if current_soc <= target_min_soc:
-            checkpoints.append({
-                "stop_num": len(checkpoints) + 1,
-                "km_from_start": accumulated_km,
-                "est_soc": max(0, current_soc),
-                "lat": path[i][0],
-                "lng": path[i][1]
-            })
-            # สมมติชาร์จกลับไปที่ 80% เพื่อคำนวณจุดแวะถัดไป
-            start_soc = 80.0
-            accumulated_km = 0.0
-            
-    return checkpoints
-with st.form("smart_ev_form"):
-    st.markdown("**วิธีใส่เส้นทางที่แม่นยำ 100%:** กดค้างบนจุดแวะในแอป Google Maps แล้วก๊อปปี้ตัวเลขพิกัด (เช่น `13.7021, 100.6054`) มาวางบรรทัดละ 1 จุด")
-    coord_input = st.text_area(
-        "วางพิกัดจุดเริ่มต้น จุดแวะ และปลายทาง (Lat, Lng):",
-        value="",
-        placeholder="ตัวอย่าง:\n11.8123, 99.7956\n11.7512, 99.7945\n11.4938, 99.6085",
-        height=130
-    )
-    
+@st.cache_data(ttl=3600)
+def search_ev_chargers_longdo(path_tuple, radius_km, api_key):
+    search_url = "https://" + "search.longdo" + ".com/mapsearch/json/search"
+    samples = path_tuple[::max(1, len(path_tuple) // 12)]
+    results, seen_ids = [], set()
+
+    for lat, lon in samples:
+        for kw in ["สถานีชาร์จ", "EV Station", "EleX", "PEA VOLTA", "iGreen", "EA Anywhere"]:
+            try:
+                params = {"keyword": kw, "lat": lat, "lon": lon, "span": f"{radius_km}km", "limit": 10, "key": api_key}
+                for item in requests.get(search_url, params=params, timeout=8).json().get("data", []):
+                    pid = item.get("id") or item.get("name")
+                    if pid and pid not in seen_ids:
+                        seen_ids.add(pid)
+                        results.append({"title": item.get("name", "สถานีชาร์จ EV"), "lat": float(item["lat"]), "lng": float(item["lon"]), "address": item.get("address", "")})
+            except Exception:
+                pass
+    return results
+
+with st.form("longdo_ev_form"):
+    pasted_route = st.text_area("วางข้อความจุดแวะที่ก๊อปปี้จาก Google Maps:", value="", placeholder="วางรายชื่อจุดเริ่มต้น จุดแวะ และปลายทางจาก Google Maps ที่นี่...", height=140)
     c1, c2, c3, c4 = st.columns(4)
     battery_kwh = c1.number_input("แบตเตอรี่ (kWh)", value=59.93, step=1.0)
     start_soc = c2.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=80, step=5)
     wh_per_km = c3.number_input("กินไฟ (Wh/กม.)", value=165, step=5)
-    min_soc = c4.number_input("เตือนแวะชาร์จเมื่อต่ำกว่า (%)", min_value=10, max_value=50, value=25, step=5)
-    
-    st.form_submit_button("⚡ คำนวณเส้นทางและจุดแวะชาร์จ", use_container_width=True)
+    search_radius = c4.selectbox("รัศมีค้นหาจุดชาร์จ (กม.)", [3, 5, 10, 15], index=1)
+    st.form_submit_button("🔍 คำนวณเส้นทางและค้นหาจุดชาร์จ", use_container_width=True)
 
-points = extract_coordinates(coord_input)
-
-if len(points) < 2:
-    st.info("👆 กรุณาวางตัวเลขพิกัด (Lat, Lng) อย่างน้อย 2 จุด (จุดเริ่มต้น และ ปลายทาง) แล้วกดปุ่มคำนวณ")
+if not pasted_route.strip():
+    st.info("👆 วางรายชื่อจุดแวะจาก Google Maps ด้านบน แล้วกดปุ่ม **คำนวณเส้นทางและค้นหาจุดชาร์จ**")
     st.stop()
 
-with st.spinner("กำลังคำนวณเส้นทางและวางแผนจุดแวะชาร์จ..."):
-    path, dist_km, dur_sec = get_osrm_route(tuple(points))
-    if not path:
-        st.error("❌ ไม่สามารถคำนวณเส้นทางได้ กรุณาตรวจสอบตัวเลขพิกัดอีกครั้ง")
+stops_list = clean_gmaps_lines(pasted_route)
+if len(stops_list) < 2:
+    st.warning("⚠️ กรุณาระบุจุดเริ่มต้นและปลายทางอย่างน้อย 2 บรรทัด")
+    st.stop()
+
+with st.spinner("กำลังค้นหาพิกัดผ่าน Longdo Map และคำนวณเส้นทาง..."):
+    resolved = [(i, txt, pt, m) for i, txt in enumerate(stops_list, 1) for pt, m in [search_longdo_place(txt, LONGDO_KEY)] if pt]
+    if len(resolved) < 2:
+        st.error("❌ ค้นหาพิกัดได้ไม่ครบ 2 จุด กรุณาตรวจสอบชื่อสถานที่")
         st.stop()
 
-    checkpoints = find_charging_checkpoints(path, dist_km, battery_kwh, start_soc, wh_per_km, min_soc)
+    path, dist_km, dur_sec = get_osrm_route(tuple(x[2] for x in resolved))
+    if not path:
+        st.error("❌ ไม่สามารถคำนวณเส้นทางได้")
+        st.stop()
+
+    chargers = search_ev_chargers_longdo(tuple(path), search_radius, LONGDO_KEY)
 
 used_kwh = (dist_km * wh_per_km) / 1000.0
-final_soc = max(0.0, start_soc - (used_kwh / battery_kwh) * 100.0)
+remain_pct = max(0.0, start_soc - (used_kwh / battery_kwh) * 100.0)
 hrs, mins = int(dur_sec // 3600), int((dur_sec % 3600) // 60)
 
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("ระยะทางรวม", f"{dist_km:.1f} กม.")
 m2.metric("เวลาเดินทาง", f"{hrs} ชม. {mins} นาที" if hrs > 0 else f"{mins} นาที")
-m3.metric("แบตเมื่อถึงปลายทาง (ถ้าไม่แวะ)", f"{final_soc:.0f}%", f"-{used_kwh:.1f} kWh")
-m4.metric("จุดที่ต้องแวะชาร์จ", f"{len(checkpoints)} ครั้ง")
+m3.metric("แบตคงเหลือ", f"{remain_pct:.0f}%", f"-{used_kwh:.1f} kWh")
+m4.metric("จุดชาร์จที่พบ", f"{len(chargers)} แห่ง")
 
 m = folium.Map(location=path[len(path)//2], zoom_start=10)
 folium.PolyLine(path, color="#2563eb", weight=5, opacity=0.85).add_to(m)
 
-# ปักหมุดจุดแวะตามเส้นทาง
-for idx, pt in enumerate(points, 1):
-    color = "blue" if idx == 1 else ("red" if idx == len(points) else "cadetblue")
-    label = "จุดเริ่มต้น" if idx == 1 else ("ปลายทาง" if idx == len(points) else f"จุดแวะที่ {idx}")
-    folium.Marker(location=pt, tooltip=label, icon=folium.Icon(color=color)).add_to(m)
+for idx, name, pt, matched in resolved:
+    color = "blue" if idx == 1 else ("red" if idx == len(resolved) else "cadetblue")
+    folium.Marker(location=pt, popup=f"จุดที่ {idx}: {matched}", tooltip=f"จุดที่ {idx}: {matched}", icon=folium.Icon(color=color)).add_to(m)
 
-# ปักหมุดแจ้งเตือนจุดที่แบตต่ำกว่าเกณฑ์
-for cp in checkpoints:
-    folium.CircleMarker(
-        location=(cp["lat"], cp["lng"]),
-        radius=11,
-        color="#ffffff",
-        weight=2,
-        fill=True,
-        fill_color="#ef4444",
-        fill_opacity=0.95,
-        tooltip=f"จุดควรแวะชาร์จที่ {cp['stop_num']} (แบตเหลือ ~{cp['est_soc']:.0f}%)"
-    ).add_to(m)
+rows = []
+nav_prefix = "https://" + "www.google" + ".com/maps/dir/?api=1&destination="
 
-st_folium(m, use_container_width=True, height=480)
+for c in chargers:
+    lat, lng, title = c["lat"], c["lng"], c["title"]
+    nav_url = f"{nav_prefix}{lat},{lng}"
+    folium.CircleMarker(location=(lat, lng), radius=9, color="#ffffff", weight=2, fill=True, fill_color="#10b981", fill_opacity=0.95, popup=title, tooltip=title).add_to(m)
+    rows.append({"สถานีชาร์จ": title, "ที่อยู่": c["address"], "นำทาง": nav_url})
 
-# สร้างปุ่มลัดเปิด Google Maps ค้นหาตู้ชาร์จตรงจุดที่ต้องแวะ และจุดปลายทาง
-st.subheader("🔌 ค้นหาสถานีชาร์จจริงผ่าน Google Maps (อัปเดตเรียลไทม์)")
+st_folium(m, use_container_width=True, height=500)
 
-gmaps_search_prefix = "https://" + "www.google" + ".com/maps/search/EV+charging+station/@"
+if rows:
+    st.subheader("⚡ รายชื่อสถานีชาร์จที่พบตามแนวเส้นทาง")
+    st.dataframe(rows, column_config={"นำทาง": st.column_config.LinkColumn("นำทาง", display_text="เปิด Google Maps")}, use_container_width=True, hide_index=True)
 
-if checkpoints:
-    for cp in checkpoints:
-        url = f"{gmaps_search_prefix}{cp['lat']},{cp['lng']},13z"
-        st.link_button(
-            f"🚨 จุดแวะชาร์จที่ {cp['stop_num']} (กม.ที่ {cp['km_from_start']:.0f} | แบตเหลือ ~{cp['est_soc']:.0f}%) — กดดูตู้ชาร์จใกล้จุดนี้ใน Google Maps",
-            url,
-            use_container_width=True
-        )
-
-end_lat, end_lng = points[-1]
-st.link_button(
-    f"🏁 กดดูสถานีชาร์จรอบจุดหมายปลายทางใน Google Maps ({end_lat:.4f}, {end_lng:.4f})",
-    f"{gmaps_search_prefix}{end_lat},{end_lng},13z",
-    use_container_width=True
-)
+mid_lat, mid_lng = path[len(path)//2]
+gmaps_live = "https://" + "www.google" + f".com/maps/search/EV+charging+station/@{mid_lat},{mid_lng},11z"
+st.link_button("🔎 เช็กจุดชาร์จทั้งหมดในพื้นที่นี้บน Google Maps (อัปเดตเรียลไทม์)", gmaps_live, use_container_width=True)
