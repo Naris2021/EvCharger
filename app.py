@@ -411,7 +411,7 @@ else:
             stops_list = [f"{user_gps[0]}, {user_gps[1]}", stops_list[0]]
             st.caption("🧭 ตรวจพบจุดหมายปลายทางเดียว ระบบใช้ **ตำแหน่ง GPS ปัจจุบันของคุณ** เป็นจุดเริ่มต้นให้อัตโนมัติ")
         else:
-            st.warning("⚠️ ลิงก์นี้มีเพียงจุดหมายปลายทางเดียว กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบน หรือระบุจุดเริ่มต้นด้านล่าง:")
+            st.warning("⚠️ ลิงก์นี้มีเพียงจุดหมายปลายทางเดียว กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบนเพื่อใช้ตำแหน่งปัจจุบันของคุณเป็นจุดเริ่มต้น หรือระบุจุดเริ่มต้นด้านล่าง:")
             with st.form("fallback_origin_form"):
                 manual_origin = st.text_input("พิมพ์ชื่อจุดเริ่มต้น (เช่น สุขุมวิท 85, บางจาก):", placeholder="ระบุจุดเริ่มต้นการเดินทาง...")
                 if st.form_submit_button("🚗 คำนวณเส้นทางจากจุดเริ่มต้นนี้", use_container_width=True) and manual_origin.strip():
@@ -421,23 +421,29 @@ else:
     elif len(stops_list) < 1:
         st.warning(
             "⚠️ **ลิงก์สั้นรูปแบบ `?g_st=im` จาก iPhone ถูก Google บล็อกการดึงพิกัดอัตโนมัติบนเซิร์ฟเวอร์**\n\n"
-            "**วิธีแก้แบบง่าย (เลือกอย่างใดอย่างหนึ่ง):**\n"
-            "1. กดเปิดลิงก์ใน Safari/Chrome บนมือถือ แล้วแตะค้างที่หมุดเพื่อคัดลอก **ตัวเลขพิกัด (เช่น `12.568, 99.957`)** มาวาง\n"
-            "2. หรือ **พิมพ์ชื่อสถานที่ / พิกัดปลายทาง** ลงในช่องด้านล่างนี้เพื่อคำนวณจาก GPS ปัจจุบันทันที:"
+            f"{'🟢 **ระบบมีพิกัด GPS ปัจจุบันของคุณพร้อมเป็นจุดเริ่มต้นแล้ว** — เพียงพิมพ์ชื่อสถานที่หรือพิกัดปลายทางด้านล่างแล้วกดคำนวณได้เลยครับ:' if user_gps else 'กรุณากดปุ่ม **เป้าเล็ง GPS** ด้านบน (หรือพิมพ์จุดเริ่มต้นเอง) คู่กับชื่อ/พิกัดปลายทางด้านล่าง:'}"
         )
         with st.form("manual_dest_form"):
-            col_d1, col_d2 = st.columns(2)
-            m_orig = col_d1.text_input(
-                "จุดเริ่มต้น (ว่างไว้ได้หากกด GPS ด้านบนแล้ว):",
-                value=f"{user_gps[0]}, {user_gps[1]}" if user_gps else "",
-                placeholder="เช่น สุขุมวิท 85 หรือกดปุ่ม GPS ด้านบน"
-            )
-            m_dest = col_d2.text_input(
-                "ชื่อสถานที่ หรือ พิกัดปลายทาง:",
-                placeholder="เช่น บ้านชาร์จหัวหิน 52 หรือ 12.5701, 99.9582"
-            )
+            if user_gps:
+                m_orig = ""
+                m_dest = st.text_input(
+                    f"พิมพ์ชื่อสถานที่ หรือ พิกัดปลายทาง (เริ่มจาก GPS ปัจจุบัน {user_gps[0]:.5f}, {user_gps[1]:.5f} อัตโนมัติ):",
+                    placeholder="เช่น บ้านชาร์จหัวหิน 52, โกลเด้นบีช ประจวบฯ หรือ 12.5701, 99.9582"
+                )
+            else:
+                col_d1, col_d2 = st.columns(2)
+                m_orig = col_d1.text_input(
+                    "จุดเริ่มต้น:",
+                    placeholder="เช่น สุขุมวิท 85, บางจาก"
+                )
+                m_dest = col_d2.text_input(
+                    "ชื่อสถานที่ หรือ พิกัดปลายทาง:",
+                    placeholder="เช่น บ้านชาร์จหัวหิน 52 หรือ 12.5701, 99.9582"
+                )
             if st.form_submit_button("🚀 คำนวณเส้นทางทันที", use_container_width=True) and m_dest.strip():
-                if m_orig.strip():
+                if user_gps:
+                    st.session_state.active_route_text = f"{user_gps[0]}, {user_gps[1]}\n{m_dest.strip()}"
+                elif m_orig.strip():
                     st.session_state.active_route_text = f"{m_orig.strip()}\n{m_dest.strip()}"
                 else:
                     st.session_state.active_route_text = m_dest.strip()
