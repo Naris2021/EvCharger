@@ -1,8 +1,12 @@
+import re
+import time
+import requests
+import folium
 import streamlit as st
-import streamlit.components.v1 as components
+from streamlit_folium import st_folium
 
 st.set_page_config(
-    page_title="EV Route & Charger Finder",
+    page_title="EV Coastal Route & Charger",
     page_icon="⚡",
     layout="wide",
     initial_sidebar_state="collapsed"
@@ -14,195 +18,216 @@ except KeyError:
     st.error("⚠️ กรุณาตั้งค่า OCM_API_KEY ใน Streamlit Secrets ก่อนใช้งาน")
     st.stop()
 
-st.markdown("""
-    <style>
-        .block-container { padding-top: 1rem; padding-bottom: 0rem; padding-left: 0.5rem; padding-right: 0.5rem; }
-        header { visibility: hidden; }
-        footer { visibility: hidden; }
-    </style>
-""", unsafe_allow_html=True)
+st.subheader("⚡ EV Coastal Route & Charger Planner")
 
-st.subheader("⚡ EV Route & Charger Planner")
+DEFAULT_STOPS = """รีเจนท์โฮม 22 81/3 ซอย สุขุมวิท 85 แขวงบางจาก เขตพระโขนง กรุงเทพมหานคร 10260
+13.2046709, 99.9799758
+Panida's nails 66 ตำบล แหลมผักเบี้ย อำเภอ บ้านแหลม เพชรบุรี 76100
+พัก พิง ชิมแฟ W2HF+4PC 4033 ตำบล ปึกเตียน อำเภอท่ายาง เพชรบุรี 76130
+มาลีสังฆภัณฑ์ บางเก่า อำเภอชะอำ เพชรบุรี 76120
+119 ถนน คลองเทียน ต.ชะอำ อำเภอชะอำ เพชรบุรี 76120
+ร้านน้ำแข็งลุงอ้วน เลขที่ 1 ชะอำ อำเภอชะอำ เพชรบุรี 76120
+สถานีสูบน้ำเสียริมทะเล QXCG+82W ซอย ร่วมจิตร ตำบล ชะอำ อำเภอชะอำ เพชรบุรี 76120
+บ้านชาร์จรถไฟฟ้าหัวหิน 52 สถานีชาร์จ iGreen+ 2, 95 ถนนเพชรเกษม ตำบลหัวหิน อำเภอหัวหิน ประจวบคีรีขันธ์ 77110"""
 
-with st.expander("🔍 ค้นหาเส้นทางและตั้งค่าจุดชาร์จ", expanded=True):
-    col1, col2 = st.columns(2)
+def clean_gmaps_lines(raw_text):
+    stops = []
+    for line in raw_text.splitlines():
+        cleaned = re.sub(r'[\ue000-\uf8ff]', '', line).strip()
+        if cleaned and len(cleaned) > 2:
+            stops.append(cleaned)
+    return stops
+
+@st.cache_data(ttl=86400)
+def geocode_stop(text):
+    coord_match = re.search(r'(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)', text)
+    if coord_match:
+        return (float(coord_match.group(1)), float(coord_match.group(2)))
+
+    cleaned = re.sub(r'[A-Z0-9]{4}\+[A-Z0-9]{2,3}', '', text)
+    cleaned = re.sub(r'เลขที่\s*\d+\/\d+|เลขที่\s*\d+|\d+\/\d+', '', cleaned).strip()
+
+    headers = {"User-Agent": "EvChargerRoutePlanner/1.0"}
+    base_url = "https://" + "nominatim.openstreetmap.org/search"
+
+    for query in [cleaned, re.search(r'(แขวง|ตำบล|ต\.).*', cleaned).group(0) if re.search(r'(แขวง|ตำบล|ต\.).*', cleaned) else ""]:
+        if not query:
+            continue
+        try:
+            res = requests.get(base_url, params={"q": query, "format": "json", "countrycodes": "th", "limit": 1}, headers=headers, timeout=8)
+            data = res.json()
+            if data:
+                return (float(data[0]["lat"]), float(data[0]["lon"]))
+            time.sleep(1)
+        except Exception:
+            pass
+    return None
+
+@st.cache_data(ttl=3600)
+def get_osrm_route(coords_tuple):
+    osrm_coords = ";".join([f"{lon},{lat}" for lat, lon in coords_tuple])
+    url = "https://" + f"router.project-osrm.org/route/v1/driving/{osrm_coords}?overview=full&geometries=geojson"
+    res = requests.get(url, timeout=15)
+    data = res.json()
+    if data.get("routes"):
+        route = data["routes"][0]
+        path = [(c[1], c[0]) for c in route["geometry"]["coordinates"]]
+        return path, route["distance"] / 1000.0, route["duration"]
+    return [], 0, 0
+
+@st.cache_data(ttl=3600)
+def fetch_chargers(path_tuple, radius_km, dc_only, api_key):
+    ocm_url = "https://" + "api.openchargemap.io/v3/poi/"
+    step = max(1, len(path_tuple) // 18)
+    samples = path_tuple[::step]
+    chargers_dict = {}
+
+    for lat, lon in samples:
+        params = {
+            "output": "json",
+            "countrycode": "TH",
+            "latitude": lat,
+            "longitude": lon,
+            "distance": radius_km,
+            "distanceunit": "KM",
+            "maxresults": 15,
+            "key": api_key
+        }
+        if dc_only:
+            params["levelid"] = 3
+        try:
+            res = requests.get(ocm_url, params=params, timeout=10)
+            for item in res.json():
+                cid = item.get("ID")
+                if cid and cid not in chargers_dict:
+                    chargers_dict[cid] = item
+        except Exception:
+            pass
+    return list(chargers_dict.values())
+
+with st.expander("🗺️ รายการจุดแวะในเส้นทาง & ตั้งค่ารถ EV", expanded=True):
+    pasted_route = st.text_area("วางข้อความที่ก๊อปปี้จาก Google Maps ได้เลย:", value=DEFAULT_STOPS, height=160)
+    col1, col2, col3 = st.columns(3)
     with col1:
-        origin = st.text_input("จุดเริ่มต้น", value="สุขุมวิท 85 กรุงเทพ")
+        battery_kwh = st.number_input("ขนาดแบตเตอรี่ (kWh)", value=59.93, step=1.0)
     with col2:
-        destination = st.text_input("จุดหมายปลายทาง", value="ประจวบคีรีขันธ์")
-    
-    col3, col4 = st.columns([1, 1])
+        start_soc = st.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=100, step=5)
     with col3:
-        dc_only = st.checkbox("เฉพาะ DC Fast Charge", value=True)
+        wh_per_km = st.number_input("อัตราสิ้นเปลือง (Wh/กม.)", value=165, step=5)
+
+    col4, col5 = st.columns(2)
     with col4:
-        search_radius = st.selectbox("รัศมีค้นหาจากเส้นทาง (กม.)", [2, 3, 5, 10], index=1)
+        dc_only = st.checkbox("แสดงเฉพาะ DC Fast Charge", value=True)
+    with col5:
+        search_radius = st.selectbox("รัศมีค้นหาจุดชาร์จ (กม.)", [2, 3, 5, 10], index=1)
 
-# ประกอบ URL ใน Python เพื่อป้องกันการตัดทอนข้อความ
-leaflet_css = "https://" + "https://unpkg.com"
-leaflet_js = "https://" + "https://unpkg.com"
-tile_url = "https://" + "{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-nominatim_base = "https://" + "nominatim.openstreetmap.org/search"
-osrm_base = "https://" + "router.project-osrm.org/route/v1/driving/"
-ocm_base = "https://" + "api.openchargemap.io/v3/poi/"
+stops_list = clean_gmaps_lines(pasted_route)
+
+if len(stops_list) < 2:
+    st.warning("⚠️ กรุณาระบุจุดเริ่มต้นและปลายทางอย่างน้อย 2 บรรทัด")
+    st.stop()
+
+with st.spinner("กำลังแปลงพิกัดและคำนวณเส้นทาง..."):
+    resolved = []
+    for idx, stop_text in enumerate(stops_list, 1):
+        pt = geocode_stop(stop_text)
+        if pt:
+            resolved.append((idx, stop_text, pt))
+
+    if len(resolved) < 2:
+        st.error("❌ แปลงพิกัดได้ไม่ครบ 2 จุด กรุณาตรวจสอบชื่อสถานที่")
+        st.stop()
+
+    coords_tuple = tuple(item[2] for item in resolved)
+    path, dist_km, duration_sec = get_osrm_route(coords_tuple)
+
+    if not path:
+        st.error("❌ ไม่สามารถคำนวณเส้นทางได้")
+        st.stop()
+
+    chargers = fetch_chargers(tuple(path), search_radius, dc_only, OCM_API_KEY)
+
+# คำนวณพลังงานที่ใช้และแบตเตอรี่คงเหลือ
+used_kwh = (dist_km * wh_per_km) / 1000.0
+used_pct = (used_kwh / battery_kwh) * 100.0
+remain_pct = max(0.0, start_soc - used_pct)
+hrs = int(duration_sec // 3600)
+mins = int((duration_sec % 3600) // 60)
+time_str = f"{hrs} ชม. {mins} นาที" if hrs > 0 else f"{mins} นาที"
+
+# แสดงแถบสรุปผล
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("ระยะทางรวม", f"{dist_km:.1f} กม.")
+m2.metric("เวลาเดินทาง", time_str)
+m3.metric("แบตคงเหลือปลายทาง", f"{remain_pct:.0f}%", f"-{used_kwh:.1f} kWh")
+m4.metric("จุดชาร์จตามเส้นทาง", f"{len(chargers)} แห่ง")
+
+# สร้างแผนที่ Folium
+m = folium.Map(location=path[len(path)//2], zoom_start=9)
+folium.PolyLine(path, color="#2563eb", weight=5, opacity=0.85).add_to(m)
+
+# ปักหมุดจุดแวะตามเส้นทาง
+for idx, name, pt in resolved:
+    color = "blue" if idx == 1 else ("red" if idx == len(resolved) else "cadetblue")
+    folium.Marker(
+        location=pt,
+        popup=f"<b>จุดที่ {idx}:</b> {name}",
+        tooltip=f"จุดที่ {idx}",
+        icon=folium.Icon(color=color, icon="info-sign")
+    ).add_to(m)
+
+# ปักหมุดสถานีชาร์จ EV
 gmaps_base = "https://" + "https://google.com"
+charger_rows = []
 
-map_html = f"""
-<!DOCTYPE html>
-<html>
-<head>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="stylesheet" href="{leaflet_css}" />
-  <script src="{leaflet_js}"></script>
-  <style>
-    body {{ margin: 0; padding: 0; font-family: sans-serif; }}
-    #status {{ background: #0f172a; color: #f8fafc; padding: 10px 14px; font-size: 13px; border-radius: 8px 8px 0 0; }}
-    #map {{ height: 68vh; width: 100%; border-radius: 0 0 8px 8px; z-index: 1; }}
-    .info-box {{ color: #0f172a; font-size: 13px; line-height: 1.5; max-width: 220px; }}
-    .nav-btn {{ display: block; text-align: center; margin-top: 8px; padding: 8px; background: #2563eb; color: white; text-decoration: none; border-radius: 6px; font-weight: bold; }}
-  </style>
-</head>
-<body>
+for c in chargers:
+    addr = c.get("AddressInfo", {})
+    lat, lng = addr.get("Latitude"), addr.get("Longitude")
+    title = addr.get("Title", "ไม่ระบุชื่อสถานี")
+    
+    max_kw = 0
+    conns = []
+    for conn in c.get("Connections", []):
+        kw = conn.get("PowerKW") or 0
+        if kw > max_kw:
+            max_kw = kw
+        ctype = conn.get("ConnectionType", {}).get("Title")
+        if ctype:
+            conns.append(ctype)
+            
+    power_str = f"{max_kw} kW" if max_kw > 0 else "ไม่ระบุ kW"
+    conn_str = ", ".join(sorted(set(conns))) or "ไม่ระบุหัวชาร์จ"
+    nav_url = f"{gmaps_base}{lat},{lng}"
+    
+    popup_html = f"<b>{title}</b><br>กำลังไฟ: {power_str}<br>หัวชาร์จ: {conn_str}<br><a href='{nav_url}' target='_blank'>เปิดนำทาง Google Maps</a>"
+    
+    folium.CircleMarker(
+        location=(lat, lng),
+        radius=8,
+        color="#ffffff",
+        weight=2,
+        fill=True,
+        fill_color="#10b981" if max_kw >= 50 else "#f59e0b",
+        fill_opacity=0.9,
+        popup=folium.Popup(popup_html, max_width=250),
+        tooltip=f"{title} ({power_str})"
+    ).add_to(m)
+    
+    charger_rows.append({
+        "ชื่อสถานีชาร์จ": title,
+        "กำลังไฟสูงสุด": power_str,
+        "ประเภทหัวชาร์จ": conn_str,
+        "ลิงก์นำทาง": nav_url
+    })
 
-<div id="status">กำลังโหลดแผนที่และค้นหาพิกัด...</div>
-<div id="map"></div>
+st_folium(m, use_container_width=True, height=520)
 
-<script>
-  const OCM_API_KEY = "{OCM_API_KEY}";
-  const ORIGIN_TEXT = "{origin}";
-  const DEST_TEXT = "{destination}";
-  const DC_ONLY = {"true" if dc_only else "false"};
-  const RADIUS_KM = {search_radius};
-
-  const map = L.map('map').setView([13.7563, 100.5018], 7);
-  L.tileLayer('{tile_url}', {{
-    attribution: '&copy; OpenStreetMap contributors'
-  }}).addTo(map);
-
-  async function geocode(place) {{
-    const url = `{nominatim_base}?format=json&q=${{encodeURIComponent(place)}}&countrycodes=th&limit=1`;
-    const res = await fetch(url);
-    const data = await res.json();
-    if (data && data.length > 0) {{
-      return {{ lat: parseFloat(data[0].lat), lon: parseFloat(data[0].lon) }};
-    }}
-    return null;
-  }}
-
-  async function runPlanner() {{
-    const statusEl = document.getElementById("status");
-    if (!ORIGIN_TEXT || !DEST_TEXT) {{
-      statusEl.innerText = "กรุณากรอกจุดเริ่มต้นและปลายทาง";
-      return;
-    }}
-
-    try {{
-      const start = await geocode(ORIGIN_TEXT);
-      const end = await geocode(DEST_TEXT);
-
-      if (!start || !end) {{
-        statusEl.innerText = "❌ ไม่พบชื่อสถานที่ ลองระบุชื่อจังหวัดหรืออำเภอให้ชัดเจนขึ้น";
-        return;
-      }}
-
-      L.marker([start.lat, start.lon]).addTo(map).bindPopup("<b>จุดเริ่มต้น:</b> " + ORIGIN_TEXT);
-      L.marker([end.lat, end.lon]).addTo(map).bindPopup("<b>ปลายทาง:</b> " + DEST_TEXT);
-
-      statusEl.innerText = "กำลังคำนวณเส้นทาง...";
-      const routeUrl = `{osrm_base}${{start.lon}},${{start.lat}};${{end.lon}},${{end.lat}}?overview=full&geometries=geojson`;
-      const routeRes = await fetch(routeUrl);
-      const routeData = await routeRes.json();
-
-      if (!routeData.routes || routeData.routes.length === 0) {{
-        statusEl.innerText = "❌ ไม่สามารถคำนวณเส้นทางได้";
-        return;
-      }}
-
-      const route = routeData.routes[0];
-      const coords = route.geometry.coordinates.map(c => [c[1], c[0]]);
-      const distanceKm = (route.distance / 1000).toFixed(1);
-      const durationHrs = Math.floor(route.duration / 3600);
-      const durationMins = Math.round((route.duration % 3600) / 60);
-      const timeText = durationHrs > 0 ? `${{durationHrs}} ชม. ${{durationMins}} นาที` : `${{durationMins}} นาที`;
-
-      const polyline = L.polyline(coords, {{ color: '#2563eb', weight: 5 }}).addTo(map);
-      map.fitBounds(polyline.getBounds(), {{ padding: [30, 30] }});
-
-      statusEl.innerText = `🛣️ ${{distanceKm}} กม. (${{timeText}}) | กำลังค้นหาจุดชาร์จ...`;
-      await findChargers(coords, distanceKm, timeText);
-
-    }} catch (err) {{
-      statusEl.innerText = "❌ เกิดข้อผิดพลาด: " + err.message;
-      console.error(err);
-    }}
-  }}
-
-  async function findChargers(coords, distanceKm, timeText) {{
-    const levelParam = DC_ONLY ? "&levelid=3" : "";
-    const step = Math.max(1, Math.floor(coords.length / 15));
-    const samplePoints = coords.filter((_, index) => index % step === 0);
-    const addedIds = new Set();
-
-    for (const pt of samplePoints) {{
-      const url = `{ocm_base}?output=json&countrycode=TH&latitude=${{pt[0]}}&longitude=${{pt[1]}}&distance=${{RADIUS_KM}}&distanceunit=KM&maxresults=15${{levelParam}}&key=${{OCM_API_KEY}}`;
-      try {{
-        const res = await fetch(url);
-        const chargers = await res.json();
-        chargers.forEach(c => {{
-          if (!addedIds.has(c.ID)) {{
-            addedIds.add(c.ID);
-            addChargerMarker(c);
-          }}
-        }});
-      }} catch (err) {{
-        console.error(err);
-      }}
-    }}
-    document.getElementById("status").innerText = `🛣️ ${{distanceKm}} กม. (${{timeText}}) | ⚡ พบ ${{addedIds.size}} สถานีชาร์จ`;
-  }}
-
-  function addChargerMarker(charger) {{
-    const lat = charger.AddressInfo.Latitude;
-    const lng = charger.AddressInfo.Longitude;
-    const title = charger.AddressInfo.Title;
-
-    let maxKw = 0;
-    let connTypes = [];
-    if (charger.Connections) {{
-      charger.Connections.forEach(conn => {{
-        if (conn.PowerKW && conn.PowerKW > maxKw) maxKw = conn.PowerKW;
-        if (conn.ConnectionType?.Title) connTypes.push(conn.ConnectionType.Title);
-      }});
-    }}
-    const powerText = maxKw > 0 ? `${{maxKw}} kW` : "ไม่ระบุ kW";
-    const uniqueConns = [...new Set(connTypes)].join(", ") || "ไม่ระบุหัวชาร์จ";
-    const gmapsUrl = `{gmaps_base}${{lat}},${{lng}}`;
-
-    const popupHtml = `
-      <div class="info-box">
-        <strong>${{title}}</strong><br>
-        ⚡ กำลังไฟ: <b>${{powerText}}</b><br>
-        🔌 หัวชาร์จ: ${{uniqueConns}}<br>
-        📡 สถานะ: ${{charger.StatusType?.Title || "เปิดใช้งาน"}}<br>
-        <a href="${{gmapsUrl}}" target="_blank" class="nav-btn">เปิดนำทางใน Google Maps</a>
-      </div>
-    `;
-
-    // วาดจุดสีเขียว (DC เร็ว >= 50kW) หรือสีส้ม (< 50kW) บนแผนที่โดยตรง
-    const markerColor = maxKw >= 50 ? '#10b981' : '#f59e0b';
-    L.circleMarker([lat, lng], {{
-      radius: 9,
-      fillColor: markerColor,
-      color: '#ffffff',
-      weight: 2,
-      opacity: 1,
-      fillOpacity: 0.9
-    }}).addTo(map).bindPopup(popupHtml);
-  }}
-
-  runPlanner();
-</script>
-</body>
-</html>
-"""
-
-components.html(map_html, height=620)
+# แสดงตารางรายชื่อสถานีชาร์จด้านล่างแผนที่ (กดเปิดนำทางบนมือถือได้ง่าย)
+if charger_rows:
+    st.subheader("⚡ รายชื่อสถานีชาร์จตามแนวเส้นทาง")
+    st.dataframe(
+        charger_rows,
+        column_config={"ลิงก์นำทาง": st.column_config.LinkColumn("นำทาง", display_text="เปิด Google Maps")},
+        use_container_width=True,
+        hide_index=True
+    )
