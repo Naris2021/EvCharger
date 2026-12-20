@@ -2,6 +2,7 @@ import math
 import re
 import urllib.parse
 from datetime import datetime, timezone, timedelta
+import pandas as pd
 import requests
 import folium
 import streamlit as st
@@ -134,7 +135,7 @@ def infer_connector_info(title, ocm_specs):
     if any(k in t for k in ["elex", "egat"]):
         return "⚡ DC Fast Charge: CCS2 (120-180 kW)"
     if any(k in t for k in ["pluz", "ptt", "ปตท"]):
-        return "⚡ DC Fast Charge: CCS2 / AC Type 2 (25-120 kW)"
+        return "⚡ DC Fast Charge: CCS2 / AC Type 2 (40-180 kW)"
     if any(k in t for k in ["volta", "pea", "บางจาก"]):
         return "⚡ DC Fast Charge: CCS2 / CHAdeMO / Type 2 (50 kW)"
     if any(k in t for k in ["igreen", "บ้านชาร์จ"]):
@@ -144,6 +145,20 @@ def infer_connector_info(title, ocm_specs):
     if any(k in t for k in ["mea", "evolt", "sharge", "on-ion", "โรงแรม", "resort", "hotel", "คอนโด"]):
         return "🔌 AC Normal Charge: Type 2 (7.4 - 22 kW)"
     return "🔌 CCS2 Fast Charge / Type 2 (ตรวจสอบกำลังไฟหน้าตู้)"
+
+def get_provider_app_info(station_name):
+    t = station_name.lower()
+    if any(k in t for k in ["volta", "pea", "บางจาก"]):
+        return "PEA VOLTA", "เติมเงินเข้า Wallet ผ่าน QR PromptPay / Mobile Banking"
+    if any(k in t for k in ["pluz", "ptt", "ปตท"]):
+        return "EV Station PluZ", "ตัดบัตรเครดิต/เดบิต, QR PromptPay หรือ Blue+ Wallet (จองคิวได้)"
+    if any(k in t for k in ["elex", "egat"]):
+        return "EleXA / Max Me", "ตัดบัตรเครดิต/เดบิต, QR PromptPay หรือ Max Me Wallet"
+    if any(k in t for k in ["igreen", "บ้านชาร์จ"]):
+        return "iGreen+", "เติมเงินเข้าแอปผ่าน QR PromptPay (Walk-in ได้เลย)"
+    if any(k in t for k in ["ea anywhere", "ea "]):
+        return "EA Anywhere (โลโก้สีเทา) / SHARGE / MEA EV", "เติมเงินเข้าแอปขั้นต่ำ 100 บ. ขึ้นไปเพื่อเริ่มชาร์จ"
+    return "ตรวจสอบป้าย QR Code หน้าตู้ชาร์จ", "สแกน QR หน้าตู้เพื่อเปิดแอปหรือชำระเงิน"
 
 @st.cache_data(ttl=3600)
 def get_ocm_specs(path_tuple, radius_km, ocm_key):
@@ -160,7 +175,7 @@ def get_ocm_specs(path_tuple, radius_km, ocm_key):
                 clat, clng = addr.get("Latitude"), addr.get("Longitude")
                 conns = item.get("Connections", [])
                 if clat and clng and conns:
-                    texts = [f"{c.get('ConnectionType', {}).get('Title', '')} ({c.get('PowerKW')} kW)" if c.get("PowerKW") else c.get("ConnectionType", {}).get('Title', '') for c in conns if c.get("ConnectionType", {}).get("Title")]
+                    texts = [f"{c.get('ConnectionType', {}).get('Title', '')} ({c.get('PowerKW')} kW)" if c.get("PowerKW") else c.get("ConnectionType", {}).get("Title", "") for c in conns if c.get("ConnectionType", {}).get("Title")]
                     if texts:
                         specs.append((clat, clng, "⚡ " + ", ".join(sorted(set(texts)))))
         except Exception:
@@ -185,7 +200,15 @@ def search_ev_chargers(path_tuple, radius_km, api_key, ocm_key):
                         clat, clng = float(item["lat"]), float(item["lon"])
                         title = item.get("name", "สถานีชาร์จ EV")
                         matched = next((ospec for olat, olng, ospec in ocm_specs if abs(clat - olat) < 0.003 and abs(clng - olng) < 0.003), "")
-                        results.append({"title": title, "lat": clat, "lng": clng, "connector": infer_connector_info(title, matched), "address": item.get("address", "")})
+                        app_name, _ = get_provider_app_info(title)
+                        results.append({
+                            "title": title,
+                            "lat": clat,
+                            "lng": clng,
+                            "connector": infer_connector_info(title, matched),
+                            "app_name": app_name,
+                            "address": item.get("address", "")
+                        })
             except Exception:
                 pass
     return results
@@ -270,7 +293,7 @@ rows = []
 nav_prefix = "https://" + "www.google" + ".com/maps/dir/?api=1&destination="
 
 for c in chargers:
-    lat, lng, title, conn_info = c["lat"], c["lng"], c["title"], c["connector"]
+    lat, lng, title, conn_info, app_name = c["lat"], c["lng"], c["title"], c["connector"], c["app_name"]
     nav_url = f"{nav_prefix}{lat},{lng}"
     is_dc = "Fast Charge" in conn_info or "CCS" in conn_info
     dist_txt = f" (~{c['dist_from_gps']:.1f} กม.)" if "dist_from_gps" in c else ""
@@ -282,13 +305,14 @@ for c in chargers:
         fill=True,
         fill_color="#10b981" if is_dc else "#f59e0b",
         fill_opacity=0.95,
-        popup=f"{title}{dist_txt} | {conn_info}",
-        tooltip=f"{title}{dist_txt} ({conn_info})"
+        popup=f"{title}{dist_txt} | แอป: {app_name} | {conn_info}",
+        tooltip=f"{title}{dist_txt} (📱 {app_name})"
     ).add_to(m)
 
     row_item = {"สถานีชาร์จ": title}
     if "dist_from_gps" in c:
         row_item["ระยะห่าง (กม.)"] = f"{c['dist_from_gps']:.1f}"
+    row_item["แอปสั่งชาร์จ / จ่ายเงิน"] = app_name
     row_item["ประเภทหัวชาร์จ / กำลังไฟ"] = conn_info
     row_item["ที่อยู่"] = c["address"]
     row_item["นำทาง"] = nav_url
@@ -297,7 +321,7 @@ for c in chargers:
 st_folium(m, use_container_width=True, height=480)
 
 if rows:
-    st.subheader("⚡ รายชื่อสถานีชาร์จและประเภทหัวชาร์จ" + (" (เรียงจากใกล้คุณที่สุด)" if user_gps else ""))
+    st.subheader("⚡ รายชื่อสถานีชาร์จ ประเภทหัวชาร์จ และแอปที่ใช้จ่ายเงิน" + (" (เรียงจากใกล้คุณที่สุด)" if user_gps else ""))
     conn_filter = st.radio("กรองตามประเภทหัวชาร์จ:", ["ทั้งหมด", "⚡ DC Fast Charge (CCS2)", "🔌 AC Normal Charge (Type 2)"], horizontal=True)
     if conn_filter == "⚡ DC Fast Charge (CCS2)":
         filtered_chargers = [c for c in chargers if "Fast Charge" in c["connector"] or "CCS" in c["connector"]]
@@ -378,10 +402,11 @@ else:
 
 period_label = "🌙 Off-Peak (อัตราประหยัด)" if is_off_peak else "☀️ On-Peak (อัตราปกติ)"
 
-# เลือกสูตรและอัตราค่าบริการตามสถานีที่เลือก + ช่วงเวลาอัตโนมัติ
+# เลือกสูตรและอัตราค่าบริการอัปเดตปี 2569 ตามสถานีที่เลือก + ช่วงเวลาอัตโนมัติ
 default_kw = 85.0
 station_conn_display = "🔌 กำหนดค่าหัวชาร์จและกำลังไฟด้วยตนเอง"
 t_low = selected_station.lower()
+provider_app_name, provider_pay_method = get_provider_app_info(selected_station)
 
 if st_data:
     station_conn_display = st_data["connector"]
@@ -391,25 +416,29 @@ if st_data:
     elif "AC" in station_conn_display:
         default_kw = 7.4
 
-if any(k in t_low for k in ["elex", "egat"]):
-    provider_rule = "สูตรค่าย EleX by EGAT (คิดเรตคงที่มาตรฐานทุกช่วงเวลา 7.5 บาท/หน่วย)"
-    default_rate = 7.5
-elif any(k in t_low for k in ["igreen", "บ้านชาร์จ"]):
-    provider_rule = "สูตรเครือข่าย iGreen+ (คิดเรตคงที่ DC Fast Charge 7.5 บาท/หน่วย)"
-    default_rate = 7.5
+if any(k in t_low for k in ["volta", "pea", "บางจาก"]):
+    provider_rule = f"เรตปี 2569 ค่าย PEA VOLTA (50-180 kW) แยกตาม TOU ({'Off-Peak 5.90' if is_off_peak else 'On-Peak 6.90'} บาท/หน่วย)"
+    default_rate = 5.90 if is_off_peak else 6.90
 elif any(k in t_low for k in ["pluz", "ptt", "ปตท"]):
-    provider_rule = f"สูตรค่าย PTT EV Station PluZ แยกตาม TOU ({'Off-Peak 5.9' if is_off_peak else 'On-Peak 7.5'} บาท/หน่วย)"
-    default_rate = 5.9 if is_off_peak else 7.5
-elif any(k in t_low for k in ["volta", "pea", "บางจาก"]):
-    provider_rule = f"สูตรค่าย PEA VOLTA แยกตาม TOU ({'Off-Peak 5.5' if is_off_peak else 'On-Peak 7.9'} บาท/หน่วย)"
-    default_rate = 5.5 if is_off_peak else 7.9
+    provider_rule = f"เรตปี 2569 ค่าย PTT EV Station PluZ (40-180 kW) แยกตาม TOU ({'Off-Peak 6.10' if is_off_peak else 'On-Peak 7.40'} บาท/หน่วย)"
+    default_rate = 6.10 if is_off_peak else 7.40
+elif any(k in t_low for k in ["elex", "egat"]):
+    provider_rule = "เรตปี 2569 ค่าย EleX by EGAT (คิดเรตคงที่มาตรฐานทุกช่วงเวลา 7.50 บาท/หน่วย)"
+    default_rate = 7.50
+elif any(k in t_low for k in ["igreen", "บ้านชาร์จ"]):
+    provider_rule = f"เรตปี 2569 เครือข่าย iGreen+ (DC Fast Charge) แยกตาม TOU ({'Off-Peak 5.90' if is_off_peak else 'On-Peak 7.50'} บาท/หน่วย)"
+    default_rate = 5.90 if is_off_peak else 7.50
+elif any(k in t_low for k in ["ea anywhere", "ea "]):
+    provider_rule = "เรตปี 2569 ค่าย EA Anywhere (DC Fast Charge เริ่มต้น 7.50 บาท/หน่วย)"
+    default_rate = 7.50
 else:
-    provider_rule = f"สูตรมาตรฐาน TOU ทั่วไป ({'Off-Peak 5.9' if is_off_peak else 'On-Peak 7.5'} บาท/หน่วย)"
-    default_rate = 5.9 if is_off_peak else 7.5
+    provider_rule = f"สูตรมาตรฐาน TOU ทั่วไป ({'Off-Peak 5.90' if is_off_peak else 'On-Peak 7.50'} บาท/หน่วย)"
+    default_rate = 5.90 if is_off_peak else 7.50
 
 st.info(
     f"**ข้อมูลหัวชาร์จ:** {station_conn_display}\n\n"
-    f"🤖 **ระบบเลือกสูตรคำนวณอัตโนมัติ:**\n"
+    f"📱 **โปรแกรม/แอปที่ใช้สั่งชาร์จและจ่ายเงิน:** **{provider_app_name}** ({provider_pay_method})\n\n"
+    f"🤖 **ระบบเลือกสูตรคำนวณอัตโนมัติ (อัปเดตเรตปี 2569):**\n"
     f"- **เวลาคาดว่าจะถึงจุดชาร์จ:** {tou_reason} → จัดอยู่ในช่วง **{period_label}**\n"
     f"- **เกณฑ์ที่ใช้คำนวณ:** {provider_rule}"
 )
@@ -437,7 +466,119 @@ st.caption(f"📐 **สูตรคำนวณ:** `[({target_soc}% - {current_s
 r1, r2, r3 = st.columns(3)
 r1.metric("พลังงานที่ตัดมิเตอร์ตู้ชาร์จ", f"{billed_kwh:.1f} kWh", f"+{need_pct:.0f}% (เข้าแบต {net_kwh:.1f} kWh)")
 r2.metric("เวลาชาร์จโดยประมาณ", f"{charge_mins // 60} ชม. {charge_mins % 60} นาที" if charge_mins >= 60 else f"{charge_mins} นาที", f"รถรับไฟเฉลี่ย ~{actual_kw:.0f} kW")
-r3.metric("ประมาณการค่าไฟสุทธิ", f"{est_cost:,.0f} บาท", f"เรต {rate_thb:.1f} บ./kWh")
+r3.metric("ประมาณการค่าไฟสุทธิ", f"{est_cost:,.0f} บาท", f"เรต {rate_thb:.2f} บ./kWh")
 
 if selected_nav_url:
     st.link_button(f"🚗 กดนำทางไปยัง {selected_station} ใน Google Maps", selected_nav_url, use_container_width=True)
+
+# --- ส่วนแสดงผลหน้าจอตู้ชาร์จ EV & ระบบคิดค่าใช้จ่าย ---
+st.divider()
+st.subheader("🖥️ หน้าจอจำลองตู้ชาร์จ EV & สรุปค่าใช้จ่าย")
+
+st.markdown(f"""
+<div style="background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); color: #f8fafc; padding: 20px; border-radius: 16px; border: 2px solid #38bdf8; box-shadow: 0 4px 15px rgba(0,0,0,0.2);">
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid #334155; padding-bottom: 10px; margin-bottom: 15px;">
+        <div>
+            <div style="font-weight: bold; color: #38bdf8; font-size: 1.1rem;">⚡ {selected_station}</div>
+            <div style="color: #94a3b8; font-size: 0.85rem;">📱 แอปที่ใช้จ่ายเงิน: <b style="color: #e2e8f0;">{provider_app_name}</b></div>
+        </div>
+        <span style="background: #0284c7; padding: 4px 12px; border-radius: 20px; font-size: 0.85rem;">{period_label}</span>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; text-align: center;">
+        <div style="background: #1e293b; padding: 12px; border-radius: 10px; border: 1px solid #334155;">
+            <div style="color: #94a3b8; font-size: 0.85rem;">แบตเตอรี่ (SOC)</div>
+            <div style="font-size: 1.4rem; font-weight: bold; color: #4ade80;">{current_soc_input}% → {target_soc}%</div>
+            <div style="color: #cbd5e1; font-size: 0.8rem;">+{need_pct:.0f}% ({net_kwh:.1f} kWh)</div>
+        </div>
+        <div style="background: #1e293b; padding: 12px; border-radius: 10px; border: 1px solid #334155;">
+            <div style="color: #94a3b8; font-size: 0.85rem;">หน่วยตัดมิเตอร์ / กำลังไฟ</div>
+            <div style="font-size: 1.4rem; font-weight: bold; color: #38bdf8;">{billed_kwh:.1f} kWh</div>
+            <div style="color: #cbd5e1; font-size: 0.8rem;">เฉลี่ย ~{actual_kw:.0f} kW (~{charge_mins} นาที)</div>
+        </div>
+        <div style="background: #1e293b; padding: 12px; border-radius: 10px; border: 1px solid #334155;">
+            <div style="color: #94a3b8; font-size: 0.85rem;">ยอดชำระสุทธิ</div>
+            <div style="font-size: 1.5rem; font-weight: bold; color: #facc15;">฿ {est_cost:,.2f}</div>
+            <div style="color: #cbd5e1; font-size: 0.8rem;">เรต {rate_thb:.2f} บ./หน่วย</div>
+        </div>
+    </div>
+</div>
+""", unsafe_allow_html=True)
+
+st.write("")
+
+with st.expander("📊 เปรียบเทียบค่าไฟ & แอปที่ใช้จ่ายเงินของทั้ง 5 ค่าย (เทียบที่ " + f"{billed_kwh:.1f} kWh)"):
+    tariffs = [
+        {"ค่ายผู้ให้บริการ": "PEA VOLTA (50-180 kW)", "แอปพลิเคชัน": "PEA VOLTA", "เรต On-Peak": 6.90, "เรต Off-Peak": 5.90},
+        {"ค่ายผู้ให้บริการ": "PTT EV Station PluZ (40-180 kW)", "แอปพลิเคชัน": "EV Station PluZ", "เรต On-Peak": 7.40, "เรต Off-Peak": 6.10},
+        {"ค่ายผู้ให้บริการ": "EleX by EGAT", "แอปพลิเคชัน": "EleXA / Max Me", "เรต On-Peak": 7.50, "เรต Off-Peak": 7.50},
+        {"ค่ายผู้ให้บริการ": "iGreen+ (DC Fast)", "แอปพลิเคชัน": "iGreen+", "เรต On-Peak": 7.50, "เรต Off-Peak": 5.90},
+        {"ค่ายผู้ให้บริการ": "EA Anywhere (DC)", "แอปพลิเคชัน": "EA Anywhere / SHARGE", "เรต On-Peak": 7.50, "เรต Off-Peak": 7.50},
+    ]
+    comp_rows = []
+    for t in tariffs:
+        active_r = t["เรต Off-Peak"] if is_off_peak else t["เรต On-Peak"]
+        comp_rows.append({
+            "ค่ายผู้ให้บริการ": t["ค่ายผู้ให้บริการ"],
+            "แอปสั่งชาร์จ / จ่ายเงิน": t["แอปพลิเคชัน"],
+            "เรตช่วงเวลาที่ถึง (บ./หน่วย)": f"{active_r:.2f}",
+            "ยอดชำระรวม (บาท)": f"{billed_kwh * active_r:,.2f}",
+            "ส่วนต่างจากตู้ที่เลือก (บาท)": f"{(billed_kwh * active_r) - est_cost:+,.2f}"
+        })
+    st.dataframe(comp_rows, use_container_width=True, hide_index=True)
+
+if "charge_logs" not in st.session_state:
+    st.session_state.charge_logs = []
+
+col_slip, col_log = st.columns([1, 1.3])
+
+with col_slip:
+    st.markdown(f"""
+    <div style="background: #ffffff; color: #1e293b; padding: 16px; border-radius: 8px; border: 1px dashed #94a3b8; font-family: monospace;">
+        <div style="text-align: center; font-weight: bold; font-size: 1rem;">🧾 ใบเสร็จจำลองหน้าตู้ชาร์จ EV</div>
+        <div style="text-align: center; font-size: 0.8rem; color: #64748b;">{arrival_dt.strftime('%d/%m/%Y %H:%M')} น.</div>
+        <hr style="border-top: 1px dashed #cbd5e1;">
+        <div><b>สถานี:</b> {selected_station}</div>
+        <div><b>แอปชำระเงิน:</b> {provider_app_name}</div>
+        <div><b>ช่วงเวลา:</b> {'Off-Peak' if is_off_peak else 'On-Peak'}</div>
+        <div><b>แบตเตอรี่:</b> {current_soc_input}% → {target_soc}% (+{need_pct:.0f}%)</div>
+        <div><b>พลังงานเข้าแบต:</b> {net_kwh:.2f} kWh</div>
+        <div><b>หน่วยตัดมิเตอร์:</b> {billed_kwh:.2f} kWh {'(รวม Loss 5%)' if include_loss else ''}</div>
+        <div><b>อัตราค่าบริการ:</b> {rate_thb:.2f} บาท/kWh</div>
+        <hr style="border-top: 1px dashed #cbd5e1;">
+        <div style="display: flex; justify-content: space-between; font-size: 1.1rem; font-weight: bold;">
+            <span>ยอดรวมสุทธิ:</span>
+            <span>{est_cost:,.2f} บาท</span>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    if st.button("💾 บันทึกรายการชาร์จนี้ลงประวัติ", use_container_width=True):
+        st.session_state.charge_logs.append({
+            "วัน-เวลา": arrival_dt.strftime("%d/%m/%Y %H:%M"),
+            "สถานีชาร์จ": selected_station,
+            "แอปที่ใช้จ่าย": provider_app_name,
+            "ช่วงเวลา": "Off-Peak" if is_off_peak else "On-Peak",
+            "แบต (%)": f"{current_soc_input}%→{target_soc}%",
+            "หน่วย (kWh)": round(billed_kwh, 2),
+            "เรต (บ.)": rate_thb,
+            "ยอดเงิน (บาท)": round(est_cost, 2)
+        })
+        st.toast("✅ บันทึกรายการชาร์จเรียบร้อย!")
+
+with col_log:
+    st.markdown("**📒 ประวัติบันทึกค่าใช้จ่ายการชาร์จในทริปนี้**")
+    if st.session_state.charge_logs:
+        df_logs = pd.DataFrame(st.session_state.charge_logs)
+        st.dataframe(df_logs, use_container_width=True, hide_index=True)
+        total_spent = df_logs["ยอดเงิน (บาท)"].sum()
+        total_kwh_logged = df_logs["หน่วย (kWh)"].sum()
+        st.info(f"💰 **รวมค่าชาร์จทั้งหมด:** **{total_spent:,.2f} บาท** ({total_kwh_logged:.1f} kWh จาก {len(df_logs)} ครั้ง)")
+
+        csv_data = df_logs.to_csv(index=False).encode("utf-8-sig")
+        c_dl, c_clr = st.columns(2)
+        c_dl.download_button("📥 ดาวน์โหลดประวัติ (.CSV)", data=csv_data, file_name="ev_charging_expenses.csv", mime="text/csv", use_container_width=True)
+        if c_clr.button("🗑️ ล้างประวัติทั้งหมด", use_container_width=True):
+            st.session_state.charge_logs = []
+            st.rerun()
+    else:
+        st.caption("ยังไม่มีรายการที่บันทึก กดปุ่ม **'💾 บันทึกรายการชาร์จนี้ลงประวัติ'** ทางซ้ายเพื่อเริ่มจดบันทึกค่าไฟ")
