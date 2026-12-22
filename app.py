@@ -1,4 +1,5 @@
 import os
+import re
 import math
 from datetime import datetime, timedelta
 import requests
@@ -18,6 +19,12 @@ DEFAULT_BATTERY_KWH = 59.93
 DEFAULT_MAX_DC_KW = 85.0
 DEFAULT_CHARGING_LOSS = 0.05
 DEFAULT_CONSUMPTION_KWH_PER_KM = 0.165
+
+# --- วันหยุดนักขัตฤกษ์ไทย (สำหรับตรวจสอบ Off-Peak อัตโนมัติ) ---
+THAI_HOLIDAYS = {
+    "01-01", "04-06", "04-13", "04-14", "04-15", "05-01", "05-04",
+    "06-03", "07-28", "08-12", "10-13", "10-23", "12-05", "12-10", "12-31",
+}
 
 # --- อัตราค่าไฟผู้ให้บริการหลักในไทย (บาท/kWh) ---
 PROVIDERS = {
@@ -147,16 +154,72 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
+def extract_coords_from_google_maps_url(url_text: str):
+    """รองรับทั้งลิงก์ย่อ maps.app.goo.gl / goo.gl/maps และลิงก์เต็ม google.com/maps"""
+    text = url_text.strip()
+    if not text.startswith(("http://", "https://")):
+        return None
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+    final_url = text
+    html_body = ""
+    try:
+        resp = requests.get(text, headers=headers, allow_redirects=True, timeout=10)
+        final_url = resp.url
+        html_body = resp.text[:15000]
+    except Exception:
+        pass
+
+    # ดึงชื่อสถานที่จาก URL ถ้ามี (เช่น /maps/place/ชื่อสถานที่/@...)
+    place_name = "พิกัดจาก Google Maps"
+    m_name = re.search(r"/maps/place/([^/@]+)", final_url)
+    if m_name:
+        try:
+            place_name = requests.utils.unquote(m_name.group(1)).replace("+", " ")
+        except Exception:
+            pass
+
+    # รูปแบบพิกัดใน URL หรือ HTML ของ Google Maps
+    patterns = [
+        r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)",
+        r"@(-?\d+\.\d+),(-?\d+\.\d+)",
+        r"[?&]q=(-?\d+\.\d+),(-?\d+\.\d+)",
+        r"[?&]ll=(-?\d+\.\d+),(-?\d+\.\d+)",
+        r"center=(-?\d+\.\d+)%2C(-?\d+\.\d+)",
+        r"center=(-?\d+\.\d+),(-?\d+\.\d+)",
+    ]
+    for source_str in (final_url, html_body):
+        for pat in patterns:
+            m = re.search(pat, source_str)
+            if m:
+                lat, lon = float(m.group(1)), float(m.group(2))
+                if -90 <= lat <= 90 and -180 <= lon <= 180:
+                    return lat, lon, place_name
+    return None
+
 def geocode_place(query: str, longdo_key: str):
     q = query.strip()
+    if not q:
+        return None
+
+    # 1. รองรับลิงก์ Google Maps (ทั้งลิงก์ย่อ maps.app.goo.gl และลิงก์เต็ม)
+    if q.startswith(("http://", "https://")):
+        gmap_res = extract_coords_from_google_maps_url(q)
+        if gmap_res:
+            return gmap_res
+
+    # 2. รองรับการพิมพ์พิกัด lat, lon ตรงๆ
     if "," in q:
         parts = [p.strip() for p in q.split(",")]
         if len(parts) == 2:
             try:
-                return float(parts[0]), float(parts[1]), q
+                return float(parts[0]), float(parts[1]), f"{float(parts[0]):.5f}, {float(parts[1]):.5f}"
             except ValueError:
                 pass
 
+    # 3. ค้นหาจาก Longdo Map Search API
     if longdo_key:
         try:
             resp = requests.get(
@@ -172,6 +235,7 @@ def geocode_place(query: str, longdo_key: str):
         except Exception:
             pass
 
+    # 4. สำรองด้วย OpenStreetMap Nominatim
     try:
         resp = requests.get(
             "https://nominatim.openstreetmap.org/search",
@@ -202,27 +266,45 @@ def get_osrm_route(lat1: float, lon1: float, lat2: float, lon2: float):
     est_km = straight * 1.25
     return est_km, (est_km / 70.0) * 60.0
 
-def determine_tariff(provider: str, arrival_dt: datetime, is_holiday: bool):
+def determine_tariff_auto(provider: str, arrival_dt: datetime):
+    """คำนวณเรต On-Peak / Off-Peak อัตโนมัติจากวัน-เวลาปัจจุบันและเวลาเดินทางถึงตู้"""
     info = PROVIDERS.get(provider, PROVIDERS["อื่นๆ"])
     is_weekend = arrival_dt.weekday() >= 5
+    is_holiday = arrival_dt.strftime("%m-%d") in THAI_HOLIDAYS
     hour = arrival_dt.hour
 
     if is_holiday or (info["weekend_off_peak"] and is_weekend):
         period = "Off-Peak"
         rate = info["off_peak"]
-        reason = "วันหยุดนักขัตฤกษ์" if is_holiday else "วันเสาร์-อาทิตย์ (Off-Peak ทั้งวัน)"
+        reason = "วันหยุดนักขัตฤกษ์ (Off-Peak ทั้งวัน)" if is_holiday else "วันเสาร์-อาทิตย์ (Off-Peak ทั้งวัน)"
     else:
         in_peak = any(start <= hour < end for start, end in info["peak_hours"])
         if in_peak:
             period = "On-Peak"
             rate = info["on_peak"]
-            reason = f"วันธรรมดา ช่วงเวลา {hour:02d}:{arrival_dt.minute:02d} น. (09:00–22:00 น.)"
+            reason = f"วันธรรมดา ถึงตู้เวลา {arrival_dt.strftime('%H:%M')} น. (ช่วง On-Peak 09:00–22:00 น.)"
         else:
             period = "Off-Peak"
             rate = info["off_peak"]
-            reason = f"วันธรรมดา ช่วงเวลา {hour:02d}:{arrival_dt.minute:02d} น. (22:00–09:00 น.)"
+            reason = f"วันธรรมดา ถึงตู้เวลา {arrival_dt.strftime('%H:%M')} น. (ช่วง Off-Peak 22:00–09:00 น.)"
 
     return period, rate, reason, info["app"]
+
+def find_waypoints_along_route(df_all: pd.DataFrame, olat: float, olon: float, dlat: float, dlon: float, total_km: float, max_range_km: float):
+    """แนะนำจุดแวะชาร์จระหว่างทางอัตโนมัติเมื่อระยะทางเกินระยะวิ่งของแบตเตอรี่"""
+    stops_needed = max(1, int(total_km // (max_range_km * 0.75)))
+    recommendations = []
+    for step in range(1, stops_needed + 1):
+        frac = step / (stops_needed + 1)
+        mid_lat = olat + (dlat - olat) * frac
+        mid_lon = olon + (dlon - olon) * frac
+        df_tmp = df_all.copy()
+        df_tmp["dist_mid"] = df_tmp.apply(lambda r: haversine_km(mid_lat, mid_lon, r["lat"], r["lon"]), axis=1)
+        # เน้นตู้ DC Fast Charge (>= 50 kW) ที่ใกล้แนวเส้นทาง
+        fast_df = df_tmp[df_tmp["kw"] >= 50].sort_values("dist_mid")
+        cand = fast_df.iloc[0] if not fast_df.empty else df_tmp.sort_values("dist_mid").iloc[0]
+        recommendations.append((step, frac * total_km, cand))
+    return recommendations
 
 # --- Session State ---
 if "gps_lat" not in st.session_state:
@@ -259,14 +341,29 @@ st.title("EV Route & Charging Calculator (Thailand)")
 
 mode = st.radio(
     "เลือกโหมดค้นหาสถานีชาร์จ",
-    ["ค้นหาใกล้พิกัดปัจจุบัน (GPS / จุดอ้างอิง)", "วางแผนเส้นทาง (ต้นทาง → ปลายทาง)"],
+    ["ค้นหาใกล้พิกัดปัจจุบัน (GPS / ลิงก์ Google Maps)", "วางแผนเส้นทาง (ต้นทาง → ปลายทาง)"],
     horizontal=True,
 )
 
 search_lat, search_lon = st.session_state.gps_lat, st.session_state.gps_lon
 route_km, route_min = 0.0, 0.0
 
-if mode == "ค้นหาใกล้พิกัดปัจจุบัน (GPS / จุดอ้างอิง)":
+if mode == "ค้นหาใกล้พิกัดปัจจุบัน (GPS / ลิงก์ Google Maps)":
+    quick_place = st.text_input(
+        "วางลิงก์ Google Maps (เช่น https://maps.app.goo.gl/...) หรือพิมพ์ชื่อสถานที่ / พิกัด",
+        "",
+        placeholder="วางลิงก์แชร์จาก Google Maps หรือพิมพ์ชื่อสถานที่ เช่น เซ็นทรัลบางนา",
+    )
+    if st.button("ดึงพิกัดและย้ายจุดค้นหา") and quick_place.strip():
+        with st.spinner("กำลังดึงพิกัด..."):
+            geo = geocode_place(quick_place, longdo_key)
+        if geo:
+            st.session_state.gps_lat, st.session_state.gps_lon, found_name = geo
+            st.success(f"ย้ายพิกัดไปที่: **{found_name}** (`{st.session_state.gps_lat:.6f}, {st.session_state.gps_lon:.6f}`)")
+            st.rerun()
+        else:
+            st.error("ไม่สามารถดึงพิกัดจากลิงก์หรือข้อความนี้ได้ กรุณาลองวางลิงก์เต็มหรือพิมพ์ชื่อสถานที่")
+
     c1, c2, c3 = st.columns([2, 2, 1])
     with c1:
         st.session_state.gps_lat = st.number_input("ละติจูด (Latitude)", value=st.session_state.gps_lat, format="%.6f")
@@ -275,22 +372,12 @@ if mode == "ค้นหาใกล้พิกัดปัจจุบัน (
     with c3:
         radius_km = st.number_input("รัศมีค้นหา (กม.)", value=25, min_value=1, max_value=200)
 
-    quick_place = st.text_input("หรือพิมพ์ชื่อสถานที่เพื่อย้ายจุดค้นหา (เช่น เซ็นทรัลบางนา, หัวหิน)", "")
-    if st.button("ค้นหาจากชื่อสถานที่") and quick_place.strip():
-        geo = geocode_place(quick_place, longdo_key)
-        if geo:
-            st.session_state.gps_lat, st.session_state.gps_lon, found_name = geo
-            st.success(f"ย้ายพิกัดไปที่: {found_name} ({st.session_state.gps_lat:.5f}, {st.session_state.gps_lon:.5f})")
-            st.rerun()
-        else:
-            st.error("ไม่พบพิกัดสถานที่ดังกล่าว กรุณาลองพิมพ์ชื่อให้ชัดเจนขึ้น")
-
     search_lat, search_lon = st.session_state.gps_lat, st.session_state.gps_lon
 
 else:
     col_o, col_swap, col_d = st.columns([5, 1, 5])
     with col_o:
-        st.session_state.origin_text = st.text_input("ต้นทาง", value=st.session_state.origin_text)
+        st.session_state.origin_text = st.text_input("ต้นทาง (ชื่อสถานที่ / พิกัด / ลิงก์ Google Maps)", value=st.session_state.origin_text)
     with col_swap:
         st.write("")
         st.write("")
@@ -298,9 +385,9 @@ else:
             st.session_state.origin_text, st.session_state.dest_text = st.session_state.dest_text, st.session_state.origin_text
             st.rerun()
     with col_d:
-        st.session_state.dest_text = st.text_input("ปลายทาง", value=st.session_state.dest_text)
+        st.session_state.dest_text = st.text_input("ปลายทาง (ชื่อสถานที่ / พิกัด / ลิงก์ Google Maps)", value=st.session_state.dest_text)
 
-    radius_km = st.slider("รัศมีค้นหาสถานีรอบปลายทาง / แนวเส้นทาง (กม.)", 5, 100, 30)
+    radius_km = st.slider("รัศมีค้นหาสถานีรอบปลายทาง (กม.)", 5, 100, 30)
 
     geo_o = geocode_place(st.session_state.origin_text, longdo_key)
     geo_d = geocode_place(st.session_state.dest_text, longdo_key)
@@ -311,6 +398,15 @@ else:
         route_km, route_min = get_osrm_route(olat, olon, dlat, dlon)
         st.info(f"เส้นทาง: **{oname}** → **{dname}** | ระยะทางขับขี่ประมาณ **{route_km:.1f} กม.** (~{int(route_min)} นาที)")
         search_lat, search_lon = dlat, dlon
+
+        # แนะนำจุดแวะชาร์จระหว่างทางอัตโนมัติสำหรับทริประยะไกล
+        full_range_km = battery_kwh / consumption_rate
+        if route_km > full_range_km * 0.8:
+            waypoints = find_waypoints_along_route(df_stations, olat, olon, dlat, dlon, route_km, full_range_km)
+            if waypoints:
+                with st.expander(f"แนะนำจุดแวะชาร์จระหว่างทางอัตโนมัติ ({len(waypoints)} จุดสำหรับระยะทาง {route_km:.0f} กม.)", expanded=True):
+                    for step_no, km_mark, wp in waypoints:
+                        st.markdown(f"- **จุดแวะที่ {step_no} (ช่วง กม.ที่ ~{km_mark:.0f}):** {wp['name']} (`{wp['provider']}` | {wp['kw']} kW)")
     else:
         st.warning("ไม่พบพิกัดต้นทางหรือปลายทาง ระบบจะแสดงสถานีใกล้พิกัดเริ่มต้นแทน")
 
@@ -345,23 +441,19 @@ station_labels = [
 chosen_idx = st.selectbox("เลือกสถานีเป้าหมาย", range(len(station_labels)), format_func=lambda i: station_labels[i])
 chosen_station = df_nearby.iloc[chosen_idx]
 
-# คำนวณระยะขับขี่จริงไปยังสถานีที่เลือก
-if mode == "ค้นหาใกล้พิกัดปัจจุบัน (GPS / จุดอ้างอิง)":
+if mode == "ค้นหาใกล้พิกัดปัจจุบัน (GPS / ลิงก์ Google Maps)":
     drive_km, drive_min = get_osrm_route(search_lat, search_lon, chosen_station["lat"], chosen_station["lon"])
 else:
     drive_km, drive_min = route_km, route_min
 
-col_s1, col_s2, col_s3, col_s4 = st.columns(4)
+col_s1, col_s2 = st.columns(2)
 with col_s1:
     soc_start = st.slider("แบตเตอรี่ก่อนออกเดินทาง (%)", 5, 100, 55)
 with col_s2:
     soc_target = st.slider("เป้าหมายการชาร์จ (%)", 10, 100, 80)
-with col_s3:
-    depart_time = st.time_input("เวลาออกเดินทาง", value=datetime.now().time())
-with col_s4:
-    is_holiday = st.checkbox("วันหยุดนักขัตฤกษ์", value=False)
 
-depart_dt = datetime.combine(datetime.today(), depart_time)
+# คำนวณเวลาออกเดินทางและเรตค่าไฟอัตโนมัติจากนาฬิการะบบทันทีโดยไม่ต้องกดเลือก
+depart_dt = datetime.now()
 arrival_dt = depart_dt + timedelta(minutes=drive_min)
 
 used_kwh_drive = drive_km * consumption_rate
@@ -375,25 +467,25 @@ billed_kwh = net_kwh_needed * (1.0 + charging_loss)
 actual_charge_kw = min(float(chosen_station["kw"]), max_dc_kw)
 charge_minutes = (billed_kwh / actual_charge_kw) * 60.0 if actual_charge_kw > 0 else 0.0
 
-period, rate_baht, rule_reason, app_name = determine_tariff(chosen_station["provider"], arrival_dt, is_holiday)
+period, rate_baht, rule_reason, app_name = determine_tariff_auto(chosen_station["provider"], arrival_dt)
 total_cost = billed_kwh * rate_baht
 
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("ระยะทางขับถึงสถานี", f"{drive_km:.1f} กม.", f"~{int(drive_min)} นาที")
 m2.metric("แบตคงเหลือเมื่อถึงตู้", f"{soc_arrival:.1f}%", f"-{soc_drop_drive:.1f}%")
 m3.metric("พลังงานที่ชาร์จ (รวม Loss)", f"{billed_kwh:.2f} kWh", f"ใช้เวลา ~{int(charge_minutes)} นาที")
-m4.metric(f"ค่าไฟประมาณการ ({period})", f"{total_cost:.2f} บาท", f"{rate_baht:.2f} บ./kWh")
+m4.metric(f"ค่าไฟอัตโนมัติ ({period})", f"{total_cost:.2f} บาท", f"{rate_baht:.2f} บ./kWh")
 
 with st.expander("ดูรายละเอียดสูตรคำนวณและกฎอัตราค่าไฟที่ใช้", expanded=True):
     st.markdown(f"""
     * **สถานีที่เลือก:** {chosen_station['name']} | **ผู้ให้บริการ:** {chosen_station['provider']} (แอป: `{app_name}`)
     * **ที่อยู่:** {chosen_station['address'] if chosen_station['address'] else 'ไม่มีข้อมูลที่อยู่'}
-    * **เวลาคาดว่าจะถึงตู้ชาร์จ:** `{arrival_dt.strftime('%H:%M น.')}` → เลือกเรต **{period}** อัตโนมัติ ({rule_reason})
+    * **ออกเดินทางตอนนี้ ({depart_dt.strftime('%H:%M น.')}) → คาดว่าถึงตู้ชาร์จ ({arrival_dt.strftime('%H:%M น.')}):** ระบบเลือกเรต **{period}** อัตโนมัติ ({rule_reason})
     * **สูตรคำนวณพลังงาน:** `({battery_kwh} kWh × ({effective_target:.1f}% - {soc_arrival:.1f}%) / 100) × (1 + {charging_loss*100:.0f}% Loss) = {billed_kwh:.2f} kWh`
     * **สูตรคำนวณค่าใช้จ่าย:** `{billed_kwh:.2f} kWh × {rate_baht:.2f} บาท/kWh = {total_cost:.2f} บาท`
     """)
 
-# --- บันทึกประวัติการชาร์จในหน้าเว็บ ---
+# --- บันทึกประวัติการชาร์จในหน้าเว็บ (Session เท่านั้น ไม่ลง Supabase) ---
 if st.button("บันทึกประวัติการชาร์จรายการนี้"):
     st.session_state.charge_logs.append({
         "เวลา": arrival_dt.strftime("%Y-%m-%d %H:%M"),
