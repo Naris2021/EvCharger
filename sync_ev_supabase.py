@@ -8,21 +8,20 @@ LONGDO_API_KEY = os.environ.get("LONGDO_API_KEY", "").strip()
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 
-
 TARGET_PROVINCES = ["10", "74", "75", "76", "77", "86"]
 SEARCH_KEYWORDS = ["EV Charger", "สถานีชาร์จ", "PEA VOLTA", "EV Station PluZ", "EleX", "EA Anywhere", "iGreen+"]
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 def detect_provider(name):
-    name_upper = str(name).upper()
-    if "PEA" in name_upper or "VOLTA" in name_upper: return "PEA VOLTA"
-    elif "PTT" in name_upper or "PLUZ" in name_upper: return "PTT EV Station PluZ"
-    elif "ELEX" in name_upper or "EGAT" in name_upper: return "EleX by EGAT"
-    elif "IGREEN" in name_upper: return "iGreen+"
-    elif "EA ANYWHERE" in name_upper or "EA " in name_upper: return "EA Anywhere"
-    elif "TESLA" in name_upper: return "Tesla Supercharger"
-    elif "BYD" in name_upper or "REVER" in name_upper: return "RÊVERSHARGER"
+    n = str(name).upper()
+    if "PEA" in n or "VOLTA" in n: return "PEA VOLTA"
+    if "PTT" in n or "PLUZ" in n: return "PTT EV Station PluZ"
+    if "ELEX" in n or "EGAT" in n: return "EleX by EGAT"
+    if "IGREEN" in n: return "iGreen+"
+    if "EA ANYWHERE" in n or "EA " in n: return "EA Anywhere"
+    if "TESLA" in n: return "Tesla Supercharger"
+    if "BYD" in n or "REVER" in n: return "RÊVERSHARGER"
     return "Other / Unspecified"
 
 def fetch_longdo_stations():
@@ -46,6 +45,10 @@ def fetch_longdo_stations():
                         if not ext_id or ext_id in collected: continue
                             
                         name = item.get("name", "ไม่ระบุชื่อ")
+                        tel = item.get("tel", "")
+                        tags = ", ".join(item.get("tag", [])) if isinstance(item.get("tag"), list) else ""
+                        detail_text = f"โทร: {tel} | หมวด: {tags}".strip(" |")
+
                         collected[ext_id] = {
                             "external_id": f"LD_{ext_id}",
                             "station_name": name,
@@ -54,6 +57,7 @@ def fetch_longdo_stations():
                             "longitude": item.get("lon"),
                             "address": item.get("address", ""),
                             "province_code": prov,
+                            "field_notes": detail_text if (tel or tags) else "",
                             "station_status": "ยังไม่ตรวจสอบ",
                             "is_verified": False,
                             "updated_at": datetime.now(timezone.utc).isoformat()
