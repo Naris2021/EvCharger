@@ -157,6 +157,32 @@ def get_secret(key: str, default: str = "") -> str:
         pass
     return str(os.environ.get(key, default)).strip()
 
+def get_ev_provider_app_link(station_name: str, provider_name: str = "") -> tuple[str, str]:
+    """ตรวจจับค่ายชาร์จจากชื่อค่ายหรือชื่อสถานี และคืนค่า (ชื่อปุ่ม, ลิงก์เปิดแอป/เว็บ)"""
+    combined = f"{provider_name} {station_name}".upper()
+
+    if "PEA" in combined or "VOLTA" in combined:
+        return "⚡ เช็กตู้ว่างในแอป PEA VOLTA", "https://peavolta.pea.co.th/"
+    elif "PTT" in combined or "PLUZ" in combined or "ปตท" in combined:
+        return "⚡ เช็กตู้ว่าง / จองคิวในแอป EV Station PluZ", "https://www.evstationpluz.com/"
+    elif "ELEX" in combined or "EGAT" in combined or "กฟผ" in combined:
+        return "⚡ เช็กตู้ว่างในแอป EleXA", "https://www.elexabyegat.com/"
+    elif "EA " in combined or "ANYWHERE" in combined:
+        return "⚡ เช็กตู้ว่างในแอป EA Anywhere", "https://www.eaanywhere.com/"
+    elif "IGREEN" in combined:
+        return "⚡ เช็กตู้ว่างในแอป iGreen+", "https://www.igreenplus.com/"
+    elif "EVOLT" in combined:
+        return "⚡ เช็กตู้ว่างในแอป EVolt", "https://www.evolt.co.th/"
+    elif "REVER" in combined or "SHARGE" in combined:
+        return "⚡ เช็กตู้ว่างในแอป RÊVERSHARGER / SHARGE", "https://www.sharge.co.th/"
+    elif "TESLA" in combined or "SUPERCHARGER" in combined:
+        return "⚡ เช็กตู้ว่างในแอป Tesla", "https://www.tesla.com/th_th/supercharger"
+    elif "MG" in combined or "SUPER CHARGE" in combined:
+        return "⚡ เช็กตู้ว่างในแอป MG i-SMART", "https://www.mgcars.com/th/innovation/i-smart"
+    else:
+        query = requests.utils.quote(f"{station_name} สถานีชาร์จ EV")
+        return f"🔍 ค้นหาสถานะตู้ '{station_name}'", f"https://www.google.com/search?q={query}"
+
 def is_valid_ev_name(name: str) -> bool:
     n = str(name).upper()
     return any(term in n for term in VALID_EV_TERMS)
@@ -725,7 +751,12 @@ with st.expander("ดูรายชื่อสถานีและประ�
 
 # --- เลือกสถานีและคำนวณพลังงาน เวลา และเรตค่าไฟอัตโนมัติ ---
 st.divider()
-st.subheader("คำนวณพลังงาน เวลา และค่าไฟอัตโนมัติ")
+col_head_calc, col_btn_refresh = st.columns([3, 1])
+with col_head_calc:
+    st.subheader("คำนวณพลังงาน เวลา และค่าไฟอัตโนมัติ")
+with col_btn_refresh:
+    if st.button("🔄 อัปเดตเวลาปัจจุบัน", use_container_width=True):
+        st.rerun()
 
 df_selectable = df_table_view.reset_index(drop=True) if not df_table_view.empty else df_nearby.reset_index(drop=True)
 
@@ -746,11 +777,20 @@ chosen_idx = st.selectbox(
 chosen_idx = int(chosen_idx) if chosen_idx is not None else 0
 chosen_station = df_selectable.iloc[chosen_idx]
 
-# ลิงก์นำทาง Google Maps ไปยังจุดชาร์จที่เลือก + ป้ายบอกประเภทหัวชาร์จชัดเจน
+# ลิงก์นำทาง Google Maps + ปุ่มลัดเปิดแอปค่ายชาร์จ (Smart App Launcher)
 gmaps_nav_url = f"https://www.google.com/maps/dir/?api=1&destination={chosen_station['lat']},{chosen_station['lon']}"
 gmaps_place_url = f"https://www.google.com/maps/search/?api=1&query={chosen_station['lat']},{chosen_station['lon']}"
+provider_btn_label, provider_app_url = get_ev_provider_app_link(chosen_station["name"], chosen_station["provider"])
+
 st.markdown(f"🔌 **ประเภทหัวชาร์จ:** `{chosen_station['charge_type']}` — **{chosen_station['connector']}** (กำลังไฟสูงสุด `{chosen_station['kw']} kW`)")
-st.markdown(f"📍 **นำทางไปยังจุดชาร์จที่เลือก:** [เปิดเส้นทางนำทางบน Google Maps]({gmaps_nav_url}) | [ดูตำแหน่งหมุดบน Google Maps]({gmaps_place_url})")
+
+col_act1, col_act2, col_act3 = st.columns([1.2, 1.2, 1.6])
+with col_act1:
+    st.link_button("🗺️ นำทาง Google Maps", url=gmaps_nav_url, use_container_width=True, type="primary")
+with col_act2:
+    st.link_button("📍 ดูหมุดบนแผนที่", url=gmaps_place_url, use_container_width=True)
+with col_act3:
+    st.link_button(provider_btn_label, url=provider_app_url, use_container_width=True)
 
 # ช่วงที่ 1: จุดเริ่มต้น -> สถานีชาร์จที่เลือก
 drive_km, drive_min = get_osrm_route(start_lat, start_lon, chosen_station["lat"], chosen_station["lon"])
@@ -760,18 +800,37 @@ leg2_km, leg2_min = 0.0, 0.0
 if has_route and dest_lat is not None and dest_lon is not None:
     leg2_km, leg2_min = get_osrm_route(chosen_station["lat"], chosen_station["lon"], dest_lat, dest_lon)
 
-col_s1, col_s2 = st.columns(2)
+# คำนวณพลังงานที่ใช้เดินทางช่วงที่ 1 และแบตคงเหลือเมื่อถึงตู้ชาร์จอัตโนมัติ
+used_kwh_drive = drive_km * consumption_rate
+soc_drop_drive = (used_kwh_drive / battery_kwh) * 100.0
+
+col_s1, col_s2, col_s3 = st.columns(3)
 with col_s1:
-    soc_before_charge = st.number_input(
-        "แบตคงเหลือก่อนชาร์จ (%)",
-        min_value=0.0,
+    soc_start_now = st.number_input(
+        "แบตเตอรี่ปัจจุบันในรถ (%)",
+        min_value=1.0,
         max_value=100.0,
-        value=30.0,
+        value=50.0,
         step=1.0,
         format="%.1f",
-        key="soc_before_input",
+        key="soc_start_now_input",
     )
+
+# คำนวณแบตคงเหลือจริงเมื่อถึงสถานีชาร์จ
+est_soc_at_station = soc_start_now - soc_drop_drive
+soc_before_charge_default = max(0.0, round(est_soc_at_station, 1))
+
 with col_s2:
+    soc_before_charge = st.number_input(
+        "แบตคงเหลือเมื่อถึงตู้ชาร์จ (%)",
+        min_value=0.0,
+        max_value=100.0,
+        value=soc_before_charge_default,
+        step=1.0,
+        format="%.1f",
+        help="ระบบคำนวณให้อัตโนมัติจากแบตปัจจุบันลบระยะทางขับขี่ (สามารถปรับแก้เองได้)",
+    )
+with col_s3:
     soc_target = st.number_input(
         "เป้าหมายการชาร์จ (%)",
         min_value=1.0,
@@ -782,12 +841,22 @@ with col_s2:
         key="soc_target_input",
     )
 
+# --- ระบบแจ้งเตือนแบตเตอรี่วิกฤต (Critical Battery Alert) ---
+if est_soc_at_station <= 0.0:
+    st.error(
+        f"🚨 **เตือนภัยฉุกเฉิน: แบตเตอรี่ไม่พอเดินทางถึงสถานีนี้!** "
+        f"(ต้องใช้ไฟ `{soc_drop_drive:.1f}%` แต่มีแบต `{soc_start_now:.1f}%` ขาดอีก `{abs(est_soc_at_station):.1f}%`) "
+        f"— **กรุณาเลือกสถานีชาร์จที่ใกล้กว่านี้ทันที!**"
+    )
+elif est_soc_at_station < 15.0:
+    st.warning(
+        f"⚠️ **แจ้งเตือนแบตเตอรี่ต่ำ (Low Battery Alert):** คาดว่าเมื่อขับไปถึงสถานีนี้แบตจะเหลือเพียง **{est_soc_at_station:.1f}%** (ต่ำกว่าเกณฑ์ปลอดภัย 15%) "
+        f"แนะนำให้ขับด้วยความเร็วไม่เกิน 80–90 กม./ชม. เพื่อประหยัดไฟ หรือแวะสถานีที่ใกล้กว่า"
+    )
+
 # คำนวณเวลาปัจจุบันตามเวลาไทย (UTC+7) และตรวจสอบวันหยุด/ช่วงเวลาอัตโนมัติ
 depart_dt = datetime.now(TH_TZ)
 arrival_dt = depart_dt + timedelta(minutes=drive_min)
-
-used_kwh_drive = drive_km * consumption_rate
-soc_drop_drive = (used_kwh_drive / battery_kwh) * 100.0
 
 effective_target = max(soc_target, soc_before_charge)
 net_kwh_needed = battery_kwh * (effective_target - soc_before_charge) / 100.0
@@ -813,14 +882,21 @@ if has_route:
     soc_drop_leg2 = (used_kwh_leg2 / battery_kwh) * 100.0
     soc_at_dest = max(0.0, effective_target - soc_drop_leg2)
     total_trip_via_station = drive_km + leg2_km
-    st.info(
-        f"**สรุประยะทางช่วงที่ 2 (สถานีที่เลือก → จุดหมายปลายทาง):** ขับต่ออีก **{leg2_km:.1f} กม.** (~{int(leg2_min)} นาที | ใช้ไฟ ~{soc_drop_leg2:.1f}%) "
-        f"| คาดว่าแบตคงเหลือเมื่อถึงจุดหมาย **{soc_at_dest:.1f}%** (ระยะทางรวมผ่านสถานี **{total_trip_via_station:.1f} กม.**)"
-    )
+    if soc_at_dest < 15.0:
+        st.warning(
+            f"⚠️ **ช่วงที่ 2 (สถานี → ปลายทาง):** ขับต่ออีก **{leg2_km:.1f} กม.** (ใช้ไฟ ~{soc_drop_leg2:.1f}%) "
+            f"แบตเมื่อถึงปลายทางจะเหลือเพียง **{soc_at_dest:.1f}%** แนะนำให้เพิ่มเป้าหมายการชาร์จเป็น **{min(100.0, soc_drop_leg2 + 20.0):.0f}%**"
+        )
+    else:
+        st.info(
+            f"**สรุประยะทางช่วงที่ 2 (สถานีที่เลือก → จุดหมายปลายทาง):** ขับต่ออีก **{leg2_km:.1f} กม.** (~{int(leg2_min)} นาที | ใช้ไฟ ~{soc_drop_leg2:.1f}%) "
+            f"| คาดว่าแบตคงเหลือเมื่อถึงจุดหมาย **{soc_at_dest:.1f}%** (ระยะทางรวมผ่านสถานี **{total_trip_via_station:.1f} กม.**)"
+        )
 
 with st.expander("รายละเอียดการตรวจสอบวันหยุด ช่วงเวลา On-Peak / Off-Peak และสูตรคำนวณ", expanded=True):
     leg2_detail = (
-        f"\n    * **ระยะทางช่วงที่ 2 (สถานี → ปลายทาง):** `{leg2_km:.1f} กม.` (~{int(leg2_min)} นาที | ใช้ไฟ `{leg2_km * consumption_rate:.2f} kWh` ≈ `{(leg2_km * consumption_rate / battery_kwh) * 100:.1f}%`)"
+        f"
+    * **ระยะทางช่วงที่ 2 (สถานี → ปลายทาง):** `{leg2_km:.1f} กม.` (~{int(leg2_min)} นาที | ใช้ไฟ `{leg2_km * consumption_rate:.2f} kWh` ≈ `{(leg2_km * consumption_rate / battery_kwh) * 100:.1f}%`)"
         if has_route
         else ""
     )
@@ -829,7 +905,7 @@ with st.expander("รายละเอียดการตรวจสอบ�
     * **สถานีที่เลือก:** {chosen_station['name']} | **ผู้ให้บริการ:** {chosen_station['provider']} (แอปสั่งชาร์จ: `{provider_info['app']}`)
     * **ประเภทและหัวชาร์จ:** **{chosen_station['charge_type']}** (`{chosen_station['connector']}` | ตู้จ่ายสูงสุด `{chosen_station['kw']} kW` / รถรับจริง `{actual_charge_kw:.1f} kW`)
     * **ลิงก์นำทาง Google Maps:** [เปิดเส้นทางนำทางไปยังตู้ชาร์จ]({gmaps_nav_url})
-    * **ระยะทางช่วงที่ 1 (จุดเริ่มต้น → สถานี):** `{drive_km:.1f} กม.` (~{int(drive_min)} นาที | ใช้ไฟ `{used_kwh_drive:.2f} kWh` ≈ `{soc_drop_drive:.1f}%`){leg2_detail}
+    * **ระยะทางช่วงที่ 1 (จุดเริ่มต้น → สถานี):** `{drive_km:.1f} กม.` (~{int(drive_min)} นาที | ใช้ไฟ `{used_kwh_drive:.2f} kWh` ≈ `{soc_drop_drive:.1f}%` จากแบตตั้งต้น `{soc_start_now:.1f}%`){leg2_detail}
     * **อัตราค่าไฟมาตรฐานของค่าย {chosen_station['provider']}:** On-Peak `{provider_info['on_peak']:.2f} บาท/kWh` | Off-Peak `{provider_info['off_peak']:.2f} บาท/kWh`
     * **การตรวจสอบวันหยุดนักขัตฤกษ์ วันเสาร์-อาทิตย์ และช่วงเวลาอัตโนมัติ:**
       * เวลาออกเดินทางปัจจุบัน `{depart_dt.strftime('%H:%M น.')}` + เวลาขับขี่ `{int(drive_min)} นาที` = คาดว่าถึงตู้ชาร์จเวลา `{arrival_dt.strftime('%H:%M น.')}`
