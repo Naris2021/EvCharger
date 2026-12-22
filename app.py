@@ -101,7 +101,7 @@ FALLBACK_STATIONS = [
     {"name": "PTT EV Station PluZ พระราม 2 กม.35", "provider": "PTT EV Station PluZ", "lat": 13.5532, "lon": 100.2741, "kw": 120, "address": "ถ.พระราม 2 จ.สมุทรสาคร"},
     {"name": "EleX by EGAT วังน้อย", "provider": "EleX by EGAT", "lat": 14.2256, "lon": 100.7189, "kw": 120, "address": "อ.วังน้อย จ.พระนครศรีอยุธยา"},
     {"name": "บ้านชาร์จหัวหิน 52 (iGreen+)", "provider": "iGreen+", "lat": 12.5812, "lon": 99.9515, "kw": 120, "address": "ซอยหัวหิน 52 จ.ประจวบคีรีขันธ์"},
-    {"name": "EA Anywhere สุขุมวิท 62", "provider": "EA Anywhere", "lat": 13.6968, "lon": 100.6054, "kw": 120, "address": "พระโขนง กรุงเทพมหานคร"},
+    {"name": "EA Anywhere สุขุมวิท 62", "provider": "EA Anywhere", "lat": 13.6968, "lon": 100.6054, "kw": 22, "address": "พระโขนง กรุงเทพมหานคร"},
 ]
 
 def get_secret(key: str, default: str = "") -> str:
@@ -112,42 +112,68 @@ def get_secret(key: str, default: str = "") -> str:
         pass
     return str(os.environ.get(key, default)).strip()
 
+def infer_charger_info(row: pd.Series) -> tuple[str, str]:
+    """ระบุประเภทหัวชาร์จ (DC Fast Charge / AC Normal Charge) และชนิดหัวต่อมาตรฐานในไทย"""
+    kw = int(row.get("kw", 120))
+    name = str(row.get("name", "")).upper()
+    provider = str(row.get("provider", ""))
+
+    if kw >= 25 or any(tag in name for tag in ("DC", "FAST", "SUPERCHARGER", "VOLTA", "PLUZ", "ELEX", "120", "150", "160", "180", "250", "50", "60")):
+        charge_cat = "DC Fast Charge"
+        if "TESLA" in name or provider == "Tesla Supercharger":
+            connector = "CCS2 / NACS (DC)"
+        elif "CHADEMO" in name:
+            connector = "CCS2 + CHAdeMO"
+        else:
+            connector = "CCS2 (DC)"
+    else:
+        charge_cat = "AC Normal Charge"
+        connector = "Type 2 (AC)"
+
+    return charge_cat, connector
+
 @st.cache_data(ttl=1800)
 def load_stations_from_supabase(url: str, key: str) -> pd.DataFrame:
     if not HAS_SUPABASE or not url or not key:
-        return pd.DataFrame(FALLBACK_STATIONS)
-    try:
-        client: Client = create_client(url, key)
-        all_rows = []
-        page_size = 1000
-        start = 0
-        while True:
-            res = (
-                client.table("ev_stations")
-                .select("name, provider, lat, lon, kw, address")
-                .range(start, start + page_size - 1)
-                .execute()
-            )
-            data = res.data or []
-            all_rows.extend(data)
-            if len(data) < page_size:
-                break
-            start += page_size
+        df = pd.DataFrame(FALLBACK_STATIONS)
+    else:
+        try:
+            client: Client = create_client(url, key)
+            all_rows = []
+            page_size = 1000
+            start = 0
+            while True:
+                res = (
+                    client.table("ev_stations")
+                    .select("name, provider, lat, lon, kw, address")
+                    .range(start, start + page_size - 1)
+                    .execute()
+                )
+                data = res.data or []
+                all_rows.extend(data)
+                if len(data) < page_size:
+                    break
+                start += page_size
 
-        if not all_rows:
-            return pd.DataFrame(FALLBACK_STATIONS)
+            df = pd.DataFrame(all_rows) if all_rows else pd.DataFrame(FALLBACK_STATIONS)
+        except Exception as e:
+            st.sidebar.warning(f"เชื่อมต่อ Supabase ไม่สำเร็จ ใช้ข้อมูลสำรองแทน ({e})")
+            df = pd.DataFrame(FALLBACK_STATIONS)
 
-        df = pd.DataFrame(all_rows)
-        df["lat"] = pd.to_numeric(df["lat"], errors="coerce")
-        df["lon"] = pd.to_numeric(df["lon"], errors="coerce")
-        df["kw"] = pd.to_numeric(df["kw"], errors="coerce").fillna(120).astype(int)
-        df["provider"] = df["provider"].fillna("อื่นๆ")
-        df["address"] = df["address"].fillna("")
-        df = df.dropna(subset=["name", "lat", "lon"]).reset_index(drop=True)
-        return df if not df.empty else pd.DataFrame(FALLBACK_STATIONS)
-    except Exception as e:
-        st.sidebar.warning(f"เชื่อมต่อ Supabase ไม่สำเร็จ ใช้ข้อมูลสำรองแทน ({e})")
-        return pd.DataFrame(FALLBACK_STATIONS)
+    df["lat"] = pd.to_numeric(df["lat"], errors="coerce")
+    df["lon"] = pd.to_numeric(df["lon"], errors="coerce")
+    df["kw"] = pd.to_numeric(df["kw"], errors="coerce").fillna(120).astype(int)
+    df["provider"] = df["provider"].fillna("อื่นๆ")
+    df["address"] = df["address"].fillna("")
+    df = df.dropna(subset=["name", "lat", "lon"]).reset_index(drop=True)
+
+    if df.empty:
+        df = pd.DataFrame(FALLBACK_STATIONS)
+
+    parsed = df.apply(infer_charger_info, axis=1)
+    df["charge_type"] = [p[0] for p in parsed]
+    df["connector"] = [p[1] for p in parsed]
+    return df
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     r = 6371.0
@@ -158,7 +184,6 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 def normalize_thai_query(text: str) -> str:
-    """แก้ไขคำสะกดคลาดเคลื่อนที่พบบ่อยในภาษาไทยให้อัตโนมัติ"""
     t = text.strip()
     typos = {
         "สุขุวิท": "สุขุมวิท",
@@ -213,7 +238,6 @@ def _search_nominatim(keyword: str):
     return None
 
 def _search_photon(keyword: str):
-    """ตัวสำรอง Komoot Photon API"""
     try:
         resp = requests.get(
             "https://photon.komoot.io/api/",
@@ -234,12 +258,10 @@ def _search_photon(keyword: str):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def geocode_place(query: str, longdo_key: str):
-    """รองรับลิงก์ Google Maps (ย่อ/เต็ม), พิกัด lat,lon และชื่อสถานที่ (รวมคำพิมพ์ตกหล่น)"""
     raw_q = query.strip()
     if not raw_q:
         return None
 
-    # 1. ลิงก์ Google Maps (maps.app.goo.gl / goo.gl / google.com/maps)
     if raw_q.startswith(("http://", "https://")):
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -277,7 +299,6 @@ def geocode_place(query: str, longdo_key: str):
                     if -90 <= lat <= 90 and -180 <= lon <= 180:
                         return lat, lon, place_name
 
-    # 2. พิกัด lat, lon ตรงๆ
     if "," in raw_q:
         parts = [p.strip() for p in raw_q.split(",")]
         if len(parts) == 2:
@@ -365,7 +386,7 @@ def find_waypoints_along_route(df_all: pd.DataFrame, olat: float, olon: float, d
         mid_lon = olon + (dlon - olon) * frac
         df_tmp = df_all.copy()
         df_tmp["dist_mid"] = df_tmp.apply(lambda r: haversine_km(mid_lat, mid_lon, r["lat"], r["lon"]), axis=1)
-        fast_df = df_tmp[df_tmp["kw"] >= 50].sort_values("dist_mid")
+        fast_df = df_tmp[df_tmp["charge_type"] == "DC Fast Charge"].sort_values("dist_mid")
         cand = fast_df.iloc[0] if not fast_df.empty else df_tmp.sort_values("dist_mid").iloc[0]
         recommendations.append((step, frac * total_km, cand))
     return recommendations
@@ -469,7 +490,7 @@ else:
                 with st.expander(f"แนะนำจุดแวะชาร์จระหว่างทางอัตโนมัติ ({len(waypoints)} จุดสำหรับระยะทาง {route_km:.0f} กม.)", expanded=True):
                     for step_no, km_mark, wp in waypoints:
                         wp_nav = f"https://www.google.com/maps/dir/?api=1&destination={wp['lat']},{wp['lon']}"
-                        st.markdown(f"- **จุดแวะที่ {step_no} (ช่วง กม.ที่ ~{km_mark:.0f}):** {wp['name']} (`{wp['provider']}` | {wp['kw']} kW) — [นำทาง Google Maps]({wp_nav})")
+                        st.markdown(f"- **จุดแวะที่ {step_no} (ช่วง กม.ที่ ~{km_mark:.0f}):** {wp['name']} (`{wp['provider']}` | **{wp['charge_type']}** {wp['connector']} {wp['kw']} kW) — [นำทาง Google Maps]({wp_nav})")
     else:
         missing_parts = []
         if not geo_o:
@@ -478,13 +499,20 @@ else:
             missing_parts.append(f"ปลายทาง (`{st.session_state.dest_text}`)")
         st.warning(f"ไม่พบพิกัดของ {' และ '.join(missing_parts)} ระบบแสดงสถานีใกล้พิกัดเริ่มต้นแทน")
 
-# --- กรองและเรียงลำดับสถานี ---
-provider_options = ["ทั้งหมด"] + sorted(df_stations["provider"].unique().tolist())
-selected_provider_filter = st.selectbox("กรองตามผู้ให้บริการ", provider_options)
+# --- กรองตามผู้ให้บริการ และประเภทหัวชาร์จ (DC Fast Charge / AC) ---
+col_f1, col_f2 = st.columns(2)
+with col_f1:
+    provider_options = ["ทั้งหมด"] + sorted(df_stations["provider"].unique().tolist())
+    selected_provider_filter = st.selectbox("กรองตามผู้ให้บริการ", provider_options)
+with col_f2:
+    charger_type_options = ["ทั้งหมด", "DC Fast Charge", "AC Normal Charge"]
+    selected_charger_type = st.selectbox("กรองตามประเภทหัวชาร์จ", charger_type_options)
 
 df_calc = df_stations.copy()
 if selected_provider_filter != "ทั้งหมด":
     df_calc = df_calc[df_calc["provider"] == selected_provider_filter]
+if selected_charger_type != "ทั้งหมด":
+    df_calc = df_calc[df_calc["charge_type"] == selected_charger_type]
 
 df_calc["distance_straight_km"] = df_calc.apply(
     lambda r: haversine_km(search_lat, search_lon, r["lat"], r["lon"]), axis=1
@@ -498,21 +526,31 @@ if df_nearby.empty:
 st.subheader(f"สถานีชาร์จที่พบ ({len(df_nearby)} แห่งใกล้จุดหมาย)")
 st.map(df_nearby[["lat", "lon"]])
 
+with st.expander("ดูรายชื่อสถานีและประเภทหัวชาร์จทั้งหมดที่พบ", expanded=False):
+    display_df = df_nearby[["name", "provider", "charge_type", "connector", "kw", "distance_straight_km", "address"]].copy()
+    display_df.columns = ["ชื่อสถานี", "ผู้ให้บริการ", "ประเภทชาร์จ", "หัวชาร์จ", "กำลังไฟ (kW)", "ระยะห่าง (กม.)", "ที่อยู่"]
+    display_df["ระยะห่าง (กม.)"] = display_df["ระยะห่าง (กม.)"].round(1)
+    st.dataframe(display_df, use_container_width=True, hide_index=True)
+
 # --- เลือกสถานีและคำนวณพลังงาน เวลา และเรตค่าไฟอัตโนมัติ ---
 st.divider()
 st.subheader("คำนวณพลังงาน เวลา และค่าไฟอัตโนมัติ")
 
 station_labels = [
-    f"{row['name']} ({row['provider']} | {row['kw']} kW | ห่าง ~{row['distance_straight_km']:.1f} กม.)"
+    f"{row['name']} ({row['provider']} | {row['charge_type']} - {row['connector']} | {row['kw']} kW | ห่าง ~{row['distance_straight_km']:.1f} กม.)"
     for _, row in df_nearby.iterrows()
 ]
 chosen_idx = st.selectbox("เลือกสถานีเป้าหมาย", range(len(station_labels)), format_func=lambda i: station_labels[i])
 chosen_station = df_nearby.iloc[chosen_idx]
 
-# ลิงก์นำทาง Google Maps ไปยังจุดชาร์จที่เลือก
+# ลิงก์นำทาง Google Maps ไปยังจุดชาร์จที่เลือก + ป้ายบอกประเภทหัวชาร์จชัดเจน
 gmaps_nav_url = f"https://www.google.com/maps/dir/?api=1&destination={chosen_station['lat']},{chosen_station['lon']}"
 gmaps_place_url = f"https://www.google.com/maps/search/?api=1&query={chosen_station['lat']},{chosen_station['lon']}"
-st.markdown(f"📍 **นำทางไปยังจุดชาร์จที่เลือก:** [เปิดเส้นทางนำทางบน Google Maps]({gmaps_nav_url}) | [ดูตำแหน่งหมุดบน Google Maps]({gmaps_place_url})")
+st.markdown(
+    f"🔌 **ประเภทหัวชาร์จ:** `{chosen_station['charge_type']}` — **{chosen_station['connector']}** (กำลังไฟสูงสุด `{chosen_station['kw']} kW`)  
+"
+    f"📍 **นำทางไปยังจุดชาร์จที่เลือก:** [เปิดเส้นทางนำทางบน Google Maps]({gmaps_nav_url}) | [ดูตำแหน่งหมุดบน Google Maps]({gmaps_place_url})"
+)
 
 if has_route:
     drive_km, drive_min = route_km, route_min
@@ -550,7 +588,10 @@ effective_target = max(soc_target, soc_before_charge)
 net_kwh_needed = battery_kwh * (effective_target - soc_before_charge) / 100.0
 billed_kwh = net_kwh_needed * (1.0 + charging_loss)
 
-actual_charge_kw = min(float(chosen_station["kw"]), max_dc_kw)
+# จำกัดกำลังไฟสูงสุดตามประเภทหัวชาร์จ (AC รถ Chery V23 รับสูงสุด 6.6-7 kW / DC สูงสุดตามตั้งค่า)
+station_max_kw = float(chosen_station["kw"])
+effective_vehicle_kw = max_dc_kw if chosen_station["charge_type"] == "DC Fast Charge" else min(7.0, station_max_kw)
+actual_charge_kw = min(station_max_kw, effective_vehicle_kw)
 charge_minutes = (billed_kwh / actual_charge_kw) * 60.0 if actual_charge_kw > 0 else 0.0
 
 period, rate_baht, rule_reason, provider_info = determine_tariff_auto(chosen_station["provider"], arrival_dt)
@@ -559,12 +600,13 @@ total_cost = billed_kwh * rate_baht
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("ระยะทางขับถึงสถานี", f"{drive_km:.1f} กม.", f"~{int(drive_min)} นาที (ใช้ไฟ ~{soc_drop_drive:.1f}%)")
 m2.metric("ชาร์จจาก → เป้าหมาย", f"{soc_before_charge:.1f}% → {effective_target:.1f}%", f"+{effective_target - soc_before_charge:.1f}%")
-m3.metric("พลังงานที่ชาร์จ (รวม Loss)", f"{billed_kwh:.2f} kWh", f"ใช้เวลา ~{int(charge_minutes)} นาที")
+m3.metric("พลังงานที่ชาร์จ (รวม Loss)", f"{billed_kwh:.2f} kWh", f"ใช้เวลา ~{int(charge_minutes)} นาที ({chosen_station['charge_type']})")
 m4.metric(f"ค่าไฟอัตโนมัติ ({period})", f"{total_cost:.2f} บาท", f"{rate_baht:.2f} บ./kWh")
 
 with st.expander("รายละเอียดการตรวจสอบวันหยุด ช่วงเวลา On-Peak / Off-Peak และสูตรคำนวณ", expanded=True):
     st.markdown(f"""
     * **สถานีที่เลือก:** {chosen_station['name']} | **ผู้ให้บริการ:** {chosen_station['provider']} (แอปสั่งชาร์จ: `{provider_info['app']}`)
+    * **ประเภทและหัวชาร์จ:** **{chosen_station['charge_type']}** (`{chosen_station['connector']}` | ตู้จ่ายสูงสุด `{chosen_station['kw']} kW` / รถรับจริง `{actual_charge_kw:.1f} kW`)
     * **ลิงก์นำทาง Google Maps:** [เปิดเส้นทางนำทางไปยังตู้ชาร์จ]({gmaps_nav_url})
     * **อัตราค่าไฟมาตรฐานของค่าย {chosen_station['provider']}:** On-Peak `{provider_info['on_peak']:.2f} บาท/kWh` | Off-Peak `{provider_info['off_peak']:.2f} บาท/kWh`
     * **การตรวจสอบวันหยุดนักขัตฤกษ์ วันเสาร์-อาทิตย์ และช่วงเวลาอัตโนมัติ:**
@@ -579,6 +621,7 @@ current_entry = {
     "เวลาถึงตู้": arrival_dt.strftime("%Y-%m-%d %H:%M"),
     "สถานี": chosen_station["name"],
     "ค่าย": chosen_station["provider"],
+    "หัวชาร์จ": f"{chosen_station['charge_type']} ({chosen_station['connector']})",
     "แบต (%)": f"{soc_before_charge:.0f}% → {effective_target:.0f}%",
     "เรตที่ใช้": f"{period} ({rate_baht:.2f} บ.)",
     "พลังงาน (kWh)": round(billed_kwh, 2),
