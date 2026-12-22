@@ -443,7 +443,7 @@ def find_waypoints_along_route(df_all: pd.DataFrame, olat: float, olon: float, d
         recommendations.append((step, frac * total_km, cand))
     return recommendations
 
-# --- Callback อัปเดตพิกัดทันทีเมื่อเปลี่ยนค่าในช่องค้นหา GPS / ลิงก์ ---
+# --- Callback: อัปเดตพิกัดจากลิงก์/ชื่อสถานที่ และรีเซ็ตตัวเลือกสถานี ---
 def on_quick_place_change():
     q = st.session_state.get("quick_place_input", "").strip()
     if not q:
@@ -451,8 +451,9 @@ def on_quick_place_change():
     lk = get_secret("LONGDO_API_KEY")
     geo = geocode_place(q, lk)
     if geo:
-        st.session_state["gps_lat_input"] = float(geo[0])
-        st.session_state["gps_lon_input"] = float(geo[1])
+        st.session_state["gps_lat_val"] = float(geo[0])
+        st.session_state["gps_lon_val"] = float(geo[1])
+        st.session_state["gps_coord_ver"] = st.session_state.get("gps_coord_ver", 0) + 1
         st.session_state["quick_place_status"] = ("ok", f"พิกัดจุดอ้างอิง: **{geo[2]}** (`{geo[0]:.6f}, {geo[1]:.6f}`)")
         st.session_state["target_station_selector"] = 0
     else:
@@ -462,10 +463,12 @@ def reset_selected_station():
     st.session_state["target_station_selector"] = 0
 
 # --- Initialize Session State Keys ---
-if "gps_lat_input" not in st.session_state:
-    st.session_state.gps_lat_input = 13.7020
-if "gps_lon_input" not in st.session_state:
-    st.session_state.gps_lon_input = 100.6015
+if "gps_lat_val" not in st.session_state:
+    st.session_state.gps_lat_val = 13.7020
+if "gps_lon_val" not in st.session_state:
+    st.session_state.gps_lon_val = 100.6015
+if "gps_coord_ver" not in st.session_state:
+    st.session_state.gps_coord_ver = 0
 if "quick_place_status" not in st.session_state:
     st.session_state.quick_place_status = None
 if "origin_input" not in st.session_state:
@@ -539,8 +542,8 @@ mode = st.radio(
     on_change=reset_selected_station,
 )
 
-search_lat, search_lon = float(st.session_state.gps_lat_input), float(st.session_state.gps_lon_input)
-start_lat, start_lon = float(st.session_state.gps_lat_input), float(st.session_state.gps_lon_input)
+search_lat, search_lon = float(st.session_state.gps_lat_val), float(st.session_state.gps_lon_val)
+start_lat, start_lon = float(st.session_state.gps_lat_val), float(st.session_state.gps_lon_val)
 dest_lat, dest_lon = None, None
 route_km, route_min = 0.0, 0.0
 has_route = False
@@ -559,14 +562,36 @@ if mode == "ค้นหาใกล้พิกัดปัจจุบัน (
         else:
             st.error(st_msg)
 
+    ver = st.session_state.gps_coord_ver
     c1, c2, c3 = st.columns([2, 2, 1])
     with c1:
-        lat_val = st.number_input("ละติจูด (Latitude)", format="%.6f", key="gps_lat_input", on_change=reset_selected_station)
+        lat_val = st.number_input(
+            "ละติจูด (Latitude)",
+            value=float(st.session_state.gps_lat_val),
+            format="%.6f",
+            key=f"gps_lat_widget_{ver}",
+            on_change=reset_selected_station,
+        )
     with c2:
-        lon_val = st.number_input("ลองจิจูด (Longitude)", format="%.6f", key="gps_lon_input", on_change=reset_selected_station)
+        lon_val = st.number_input(
+            "ลองจิจูด (Longitude)",
+            value=float(st.session_state.gps_lon_val),
+            format="%.6f",
+            key=f"gps_lon_widget_{ver}",
+            on_change=reset_selected_station,
+        )
     with c3:
-        radius_km = st.number_input("รัศมีค้นหา (กม.)", value=25, min_value=1, max_value=200, key="gps_radius_input", on_change=reset_selected_station)
+        radius_km = st.slider(
+            "รัศมีค้นหา (กม.)",
+            min_value=1,
+            max_value=200,
+            value=25,
+            key="gps_radius_slider",
+            on_change=reset_selected_station,
+        )
 
+    st.session_state.gps_lat_val = float(lat_val)
+    st.session_state.gps_lon_val = float(lon_val)
     search_lat, search_lon = float(lat_val), float(lon_val)
     start_lat, start_lon = float(lat_val), float(lon_val)
 
@@ -585,7 +610,7 @@ else:
             on_change=reset_selected_station,
         )
 
-    radius_km = st.slider("รัศมีค้นหาสถานีรอบปลายทาง (กม.)", 5, 100, 30, key="route_radius_slider", on_change=reset_selected_station)
+    radius_km = st.slider("รัศมีค้นหาสถานีรอบปลายทาง (กม.)", 5, 200, 30, key="route_radius_slider", on_change=reset_selected_station)
 
     geo_o = geocode_place(origin_val, longdo_key)
     geo_d = geocode_place(dest_val, longdo_key)
@@ -659,9 +684,9 @@ if df_in_radius.empty:
     st.warning(f"ไม่พบสถานีในรัศมี {radius_km} กม. ระบบแสดง 15 สถานีที่ใกล้ที่สุดแทน")
     df_nearby = apply_charger_sort(df_calc.sort_values("distance_straight_km").head(15)).reset_index(drop=True)
 else:
-    df_nearby = apply_charger_sort(df_in_radius).head(50).reset_index(drop=True)
+    df_nearby = apply_charger_sort(df_in_radius).reset_index(drop=True)
 
-st.subheader(f"สถานีชาร์จที่พบ ({len(df_nearby)} แห่งใกล้พิกัด `{search_lat:.4f}, {search_lon:.4f}`)")
+st.subheader(f"สถานีชาร์จที่พบในรัศมี {radius_km} กม. ({len(df_nearby)} แห่งใกล้พิกัด `{search_lat:.4f}, {search_lon:.4f}`)")
 st.map(df_nearby[["lat", "lon"]])
 
 # --- ดูรายชื่อสถานีและประเภทหัวชาร์จทั้งหมดที่พบ (เลือก Type หัวชาร์จได้) ---
@@ -691,7 +716,7 @@ with st.expander("ดูรายชื่อสถานีและประ�
         df_table_view = df_table_view[df_table_view["connector"] == table_connector_filter]
 
     if df_table_view.empty:
-        st.info(f"ไม่พบสถานีประเภท {table_charge_filter} ในระยะนี้")
+        st.info(f"ไม่พบสถานีประเภท {table_charge_filter} ในระยะ {radius_km} กม.")
     else:
         display_df = df_table_view[["name", "provider", "charge_type", "connector", "kw", "distance_straight_km", "address"]].copy()
         display_df.columns = ["ชื่อสถานี", "ผู้ให้บริการ", "ประเภทชาร์จ", "หัวชาร์จ", "กำลังไฟ (kW)", "ระยะห่าง (กม.)", "ที่อยู่"]
