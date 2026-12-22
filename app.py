@@ -405,10 +405,6 @@ if "charge_logs" not in st.session_state:
 if "show_history_panel" not in st.session_state:
     st.session_state.show_history_panel = False
 
-# ล้างค่า station_selectbox เก่าที่อาจติดชนิดข้อมูล None จากเซสชันก่อนหน้า
-if "station_selectbox" in st.session_state and not isinstance(st.session_state["station_selectbox"], int):
-    del st.session_state["station_selectbox"]
-
 # --- Sidebar: การตั้งค่ารถยนต์และฐานข้อมูล ---
 st.sidebar.header("ตั้งค่ารถยนต์ EV & ฐานข้อมูล")
 supabase_url = get_secret("SUPABASE_URL")
@@ -549,19 +545,47 @@ else:
 st.subheader(f"สถานีชาร์จที่พบ ({len(df_nearby)} แห่งใกล้จุดหมาย)")
 st.map(df_nearby[["lat", "lon"]])
 
-with st.expander("ดูรายชื่อสถานีและประเภทหัวชาร์จทั้งหมดที่พบ", expanded=False):
-    display_df = df_nearby[["name", "provider", "charge_type", "connector", "kw", "distance_straight_km", "address"]].copy()
-    display_df.columns = ["ชื่อสถานี", "ผู้ให้บริการ", "ประเภทชาร์จ", "หัวชาร์จ", "กำลังไฟ (kW)", "ระยะห่าง (กม.)", "ที่อยู่"]
-    display_df["ระยะห่าง (กม.)"] = display_df["ระยะห่าง (กม.)"].round(1)
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
+# --- ดูรายชื่อสถานีและประเภทหัวชาร์จทั้งหมดที่พบ (เลือก Type หัวชาร์จได้) ---
+with st.expander("ดูรายชื่อสถานีและประเภทหัวชาร์จทั้งหมดที่พบ", expanded=True):
+    col_t1, col_t2 = st.columns([2, 2])
+    with col_t1:
+        table_charge_filter = st.radio(
+            "เลือก Type หัวชาร์จ",
+            ["ทั้งหมด", "DC Fast Charge", "AC Normal Charge"],
+            horizontal=True,
+            key="table_charger_type_filter",
+        )
+    with col_t2:
+        available_connectors = ["ทุกหัวต่อ"] + sorted(df_nearby["connector"].unique().tolist())
+        table_connector_filter = st.selectbox(
+            "เลือกชนิดหัวต่อ (Connector)",
+            available_connectors,
+            key="table_connector_filter",
+        )
+
+    df_table_view = df_nearby.copy()
+    if table_charge_filter != "ทั้งหมด":
+        df_table_view = df_table_view[df_table_view["charge_type"] == table_charge_filter]
+    if table_connector_filter != "ทุกหัวต่อ":
+        df_table_view = df_table_view[df_table_view["connector"] == table_connector_filter]
+
+    if df_table_view.empty:
+        st.info(f"ไม่พบสถานีประเภท {table_charge_filter} ในระยะนี้")
+    else:
+        display_df = df_table_view[["name", "provider", "charge_type", "connector", "kw", "distance_straight_km", "address"]].copy()
+        display_df.columns = ["ชื่อสถานี", "ผู้ให้บริการ", "ประเภทชาร์จ", "หัวชาร์จ", "กำลังไฟ (kW)", "ระยะห่าง (กม.)", "ที่อยู่"]
+        display_df["ระยะห่าง (กม.)"] = display_df["ระยะห่าง (กม.)"].round(1)
+        st.dataframe(display_df, use_container_width=True, hide_index=True)
 
 # --- เลือกสถานีและคำนวณพลังงาน เวลา และเรตค่าไฟอัตโนมัติ ---
 st.divider()
 st.subheader("คำนวณพลังงาน เวลา และค่าไฟอัตโนมัติ")
 
+df_selectable = df_table_view.reset_index(drop=True) if not df_table_view.empty else df_nearby.reset_index(drop=True)
+
 station_labels = [
     f"{row['name']} ({row['provider']} | {row['charge_type']} - {row['connector']} | {row['kw']} kW | ห่าง ~{row['distance_straight_km']:.1f} กม.)"
-    for _, row in df_nearby.iterrows()
+    for _, row in df_selectable.iterrows()
 ]
 chosen_idx = st.selectbox(
     "เลือกสถานีเป้าหมาย",
@@ -570,7 +594,7 @@ chosen_idx = st.selectbox(
     key="target_station_selector",
 )
 chosen_idx = int(chosen_idx) if chosen_idx is not None else 0
-chosen_station = df_nearby.iloc[chosen_idx]
+chosen_station = df_selectable.iloc[chosen_idx]
 
 # ลิงก์นำทาง Google Maps ไปยังจุดชาร์จที่เลือก + ป้ายบอกประเภทหัวชาร์จชัดเจน
 gmaps_nav_url = f"https://www.google.com/maps/dir/?api=1&destination={chosen_station['lat']},{chosen_station['lon']}"
