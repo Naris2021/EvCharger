@@ -1,17 +1,15 @@
+import os
 import requests
 import time
 from datetime import datetime, timezone
 from supabase import create_client, Client
 
-# ================= 1. ใส่รหัสของคุณตรงนี้ =================
-LONGDO_API_KEY = "ใส่_LONGDO_API_KEY_ของคุณ"
-SUPABASE_URL = "ใส่_PROJECT_URL_ของคุณ"
-SUPABASE_KEY = "ใส่_API_KEY_ของคุณ"
+LONGDO_API_KEY = os.environ.get("LONGDO_API_KEY")
+SUPABASE_URL = os.environ.get("SUPABASE_URL")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
 
-# รหัสจังหวัดเส้นทาง กทม. -> สายใต้ (10=กทม., 74=สมุทรสาคร, 75=สมุทรสงคราม, 76=เพชรบุรี, 77=ประจวบฯ, 86=ชุมพร)
 TARGET_PROVINCES = ["10", "74", "75", "76", "77", "86"]
 SEARCH_KEYWORDS = ["EV Charger", "สถานีชาร์จ", "PEA VOLTA", "EV Station PluZ", "EleX", "EA Anywhere", "iGreen+"]
-# ========================================================
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
