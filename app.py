@@ -430,6 +430,7 @@ mode = st.radio(
 )
 
 search_lat, search_lon = st.session_state.gps_lat, st.session_state.gps_lon
+start_lat, start_lon = st.session_state.gps_lat, st.session_state.gps_lon
 route_km, route_min = 0.0, 0.0
 has_route = False
 
@@ -456,6 +457,7 @@ if mode == "ค้นหาใกล้พิกัดปัจจุบัน (
         radius_km = st.number_input("รัศมีค้นหา (กม.)", value=25, min_value=1, max_value=200)
 
     search_lat, search_lon = st.session_state.gps_lat, st.session_state.gps_lon
+    start_lat, start_lon = st.session_state.gps_lat, st.session_state.gps_lon
 
 else:
     col_o, col_d = st.columns(2)
@@ -481,6 +483,7 @@ else:
         route_km, route_min = get_osrm_route(olat, olon, dlat, dlon)
         has_route = True
         search_lat, search_lon = dlat, dlon
+        start_lat, start_lon = olat, olon
         st.info(f"เส้นทาง: **{oname}** → **{dname}** | ระยะทางขับขี่ประมาณ **{route_km:.1f} กม.** (~{int(route_min)} นาที)")
 
         full_range_km = battery_kwh / consumption_rate
@@ -584,7 +587,7 @@ st.subheader("คำนวณพลังงาน เวลา และค่�
 df_selectable = df_table_view.reset_index(drop=True) if not df_table_view.empty else df_nearby.reset_index(drop=True)
 
 station_labels = [
-    f"{row['name']} ({row['provider']} | {row['charge_type']} - {row['connector']} | {row['kw']} kW | ห่าง ~{row['distance_straight_km']:.1f} กม.)"
+    f"{row['name']} ({row['provider']} | {row['charge_type']} - {row['connector']} | {row['kw']} kW | ห่างจุดหมาย ~{row['distance_straight_km']:.1f} กม.)"
     for _, row in df_selectable.iterrows()
 ]
 chosen_idx = st.selectbox(
@@ -602,10 +605,8 @@ gmaps_place_url = f"https://www.google.com/maps/search/?api=1&query={chosen_stat
 st.markdown(f"🔌 **ประเภทหัวชาร์จ:** `{chosen_station['charge_type']}` — **{chosen_station['connector']}** (กำลังไฟสูงสุด `{chosen_station['kw']} kW`)")
 st.markdown(f"📍 **นำทางไปยังจุดชาร์จที่เลือก:** [เปิดเส้นทางนำทางบน Google Maps]({gmaps_nav_url}) | [ดูตำแหน่งหมุดบน Google Maps]({gmaps_place_url})")
 
-if has_route:
-    drive_km, drive_min = route_km, route_min
-else:
-    drive_km, drive_min = get_osrm_route(search_lat, search_lon, chosen_station["lat"], chosen_station["lon"])
+# คำนวณระยะทางขับขี่จริงจากจุดเริ่มต้น (ต้นทาง หรือ GPS ปัจจุบัน) ไปยังสถานีที่เลือกเสมอ
+drive_km, drive_min = get_osrm_route(start_lat, start_lon, chosen_station["lat"], chosen_station["lon"])
 
 col_s1, col_s2 = st.columns(2)
 with col_s1:
