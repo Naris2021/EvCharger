@@ -104,6 +104,11 @@ FALLBACK_STATIONS = [
     {"name": "EA Anywhere สุขุมวิท 62", "provider": "EA Anywhere", "lat": 13.6968, "lon": 100.6054, "kw": 22, "address": "พระโขนง กรุงเทพมหานคร"},
 ]
 
+VALID_EV_TERMS = (
+    "ชาร์จ", "EV", "VOLTA", "PLUZ", "ELEX", "ANYWHERE",
+    "CHARGE", "SUPERCHARGER", "EVOLT", "SHARGE", "IGREEN", "MG SUPER", "ALTERVIM", "REVERSHARGER"
+)
+
 def get_secret(key: str, default: str = "") -> str:
     try:
         if key in st.secrets:
@@ -111,6 +116,10 @@ def get_secret(key: str, default: str = "") -> str:
     except Exception:
         pass
     return str(os.environ.get(key, default)).strip()
+
+def is_valid_ev_name(name: str) -> bool:
+    n = str(name).upper()
+    return any(term in n for term in VALID_EV_TERMS)
 
 def infer_charger_info(row: pd.Series) -> tuple[str, str]:
     """ระบุประเภทหัวชาร์จ (DC Fast Charge / AC Normal Charge) และชนิดหัวต่อมาตรฐานในไทย"""
@@ -165,7 +174,10 @@ def load_stations_from_supabase(url: str, key: str) -> pd.DataFrame:
     df["kw"] = pd.to_numeric(df["kw"], errors="coerce").fillna(120).astype(int)
     df["provider"] = df["provider"].fillna("อื่นๆ")
     df["address"] = df["address"].fillna("")
-    df = df.dropna(subset=["name", "lat", "lon"]).reset_index(drop=True)
+    df = df.dropna(subset=["name", "lat", "lon"])
+
+    df = df[(df["lat"].between(5.5, 20.6)) & (df["lon"].between(97.3, 105.7))]
+    df = df[df["name"].apply(is_valid_ev_name)].reset_index(drop=True)
 
     if df.empty:
         df = pd.DataFrame(FALLBACK_STATIONS)
@@ -271,7 +283,7 @@ def geocode_place(query: str, longdo_key: str):
         try:
             resp = requests.get(raw_q, headers=headers, allow_redirects=True, timeout=10)
             final_url = resp.url
-            html_body = resp.text[:20000]
+            html_body = resp.text[:25000]
         except Exception:
             pass
 
@@ -285,11 +297,11 @@ def geocode_place(query: str, longdo_key: str):
 
         patterns = [
             r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)",
-            r"@(-?\d+\.\d+),(-?\d+\.\d+)",
             r"[?&]q=(-?\d+\.\d+),(-?\d+\.\d+)",
             r"[?&]ll=(-?\d+\.\d+),(-?\d+\.\d+)",
             r"center=(-?\d+\.\d+)%2C(-?\d+\.\d+)",
             r"center=(-?\d+\.\d+),(-?\d+\.\d+)",
+            r"@(-?\d+\.\d+),(-?\d+\.\d+)",
         ]
         for source_str in (final_url, html_body):
             for pat in patterns:
@@ -304,7 +316,8 @@ def geocode_place(query: str, longdo_key: str):
         if len(parts) == 2:
             try:
                 lat, lon = float(parts[0]), float(parts[1])
-                return lat, lon, f"{lat:.5f}, {lon:.5f}"
+                if -90 <= lat <= 90 and -180 <= lon <= 180:
+                    return lat, lon, f"{lat:.5f}, {lon:.5f}"
             except ValueError:
                 pass
 
@@ -431,6 +444,7 @@ mode = st.radio(
 
 search_lat, search_lon = st.session_state.gps_lat, st.session_state.gps_lon
 start_lat, start_lon = st.session_state.gps_lat, st.session_state.gps_lon
+dest_lat, dest_lon = None, None
 route_km, route_min = 0.0, 0.0
 has_route = False
 
@@ -484,7 +498,8 @@ else:
         has_route = True
         search_lat, search_lon = dlat, dlon
         start_lat, start_lon = olat, olon
-        st.info(f"เส้นทาง: **{oname}** → **{dname}** | ระยะทางขับขี่ประมาณ **{route_km:.1f} กม.** (~{int(route_min)} นาที)")
+        dest_lat, dest_lon = dlat, dlon
+        st.info(f"เส้นทางตรง: **{oname}** → **{dname}** | ระยะทางขับขี่ประมาณ **{route_km:.1f} กม.** (~{int(route_min)} นาที)")
 
         full_range_km = battery_kwh / consumption_rate
         if route_km > full_range_km * 0.8:
@@ -605,8 +620,13 @@ gmaps_place_url = f"https://www.google.com/maps/search/?api=1&query={chosen_stat
 st.markdown(f"🔌 **ประเภทหัวชาร์จ:** `{chosen_station['charge_type']}` — **{chosen_station['connector']}** (กำลังไฟสูงสุด `{chosen_station['kw']} kW`)")
 st.markdown(f"📍 **นำทางไปยังจุดชาร์จที่เลือก:** [เปิดเส้นทางนำทางบน Google Maps]({gmaps_nav_url}) | [ดูตำแหน่งหมุดบน Google Maps]({gmaps_place_url})")
 
-# คำนวณระยะทางขับขี่จริงจากจุดเริ่มต้น (ต้นทาง หรือ GPS ปัจจุบัน) ไปยังสถานีที่เลือกเสมอ
+# ช่วงที่ 1: จุดเริ่มต้น -> สถานีชาร์จที่เลือก
 drive_km, drive_min = get_osrm_route(start_lat, start_lon, chosen_station["lat"], chosen_station["lon"])
+
+# ช่วงที่ 2 (เฉพาะโหมดวางแผนเส้นทาง): สถานีชาร์จที่เลือก -> จุดหมายปลายทาง
+leg2_km, leg2_min = 0.0, 0.0
+if has_route and dest_lat is not None and dest_lon is not None:
+    leg2_km, leg2_min = get_osrm_route(chosen_station["lat"], chosen_station["lon"], dest_lat, dest_lon)
 
 col_s1, col_s2 = st.columns(2)
 with col_s1:
@@ -649,16 +669,32 @@ period, rate_baht, rule_reason, provider_info = determine_tariff_auto(chosen_sta
 total_cost = billed_kwh * rate_baht
 
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("ระยะทางขับถึงสถานี", f"{drive_km:.1f} กม.", f"~{int(drive_min)} นาที (ใช้ไฟ ~{soc_drop_drive:.1f}%)")
+m1.metric("ระยะทางขับถึงสถานี (ช่วงที่ 1)", f"{drive_km:.1f} กม.", f"~{int(drive_min)} นาที (ใช้ไฟ ~{soc_drop_drive:.1f}%)")
 m2.metric("ชาร์จจาก → เป้าหมาย", f"{soc_before_charge:.1f}% → {effective_target:.1f}%", f"+{effective_target - soc_before_charge:.1f}%")
 m3.metric("พลังงานที่ชาร์จ (รวม Loss)", f"{billed_kwh:.2f} kWh", f"ใช้เวลา ~{int(charge_minutes)} นาที ({chosen_station['charge_type']})")
 m4.metric(f"ค่าไฟอัตโนมัติ ({period})", f"{total_cost:.2f} บาท", f"{rate_baht:.2f} บ./kWh")
 
+if has_route:
+    used_kwh_leg2 = leg2_km * consumption_rate
+    soc_drop_leg2 = (used_kwh_leg2 / battery_kwh) * 100.0
+    soc_at_dest = max(0.0, effective_target - soc_drop_leg2)
+    total_trip_via_station = drive_km + leg2_km
+    st.info(
+        f"**สรุประยะทางช่วงที่ 2 (สถานีที่เลือก → จุดหมายปลายทาง):** ขับต่ออีก **{leg2_km:.1f} กม.** (~{int(leg2_min)} นาที | ใช้ไฟ ~{soc_drop_leg2:.1f}%) "
+        f"| คาดว่าแบตคงเหลือเมื่อถึงจุดหมาย **{soc_at_dest:.1f}%** (ระยะทางรวมผ่านสถานี **{total_trip_via_station:.1f} กม.**)"
+    )
+
 with st.expander("รายละเอียดการตรวจสอบวันหยุด ช่วงเวลา On-Peak / Off-Peak และสูตรคำนวณ", expanded=True):
+    leg2_detail = (
+        f"\n    * **ระยะทางช่วงที่ 2 (สถานี → ปลายทาง):** `{leg2_km:.1f} กม.` (~{int(leg2_min)} นาที | ใช้ไฟ `{leg2_km * consumption_rate:.2f} kWh` ≈ `{(leg2_km * consumption_rate / battery_kwh) * 100:.1f}%`)"
+        if has_route
+        else ""
+    )
     st.markdown(f"""
     * **สถานีที่เลือก:** {chosen_station['name']} | **ผู้ให้บริการ:** {chosen_station['provider']} (แอปสั่งชาร์จ: `{provider_info['app']}`)
     * **ประเภทและหัวชาร์จ:** **{chosen_station['charge_type']}** (`{chosen_station['connector']}` | ตู้จ่ายสูงสุด `{chosen_station['kw']} kW` / รถรับจริง `{actual_charge_kw:.1f} kW`)
     * **ลิงก์นำทาง Google Maps:** [เปิดเส้นทางนำทางไปยังตู้ชาร์จ]({gmaps_nav_url})
+    * **ระยะทางช่วงที่ 1 (จุดเริ่มต้น → สถานี):** `{drive_km:.1f} กม.` (~{int(drive_min)} นาที | ใช้ไฟ `{used_kwh_drive:.2f} kWh` ≈ `{soc_drop_drive:.1f}%`){leg2_detail}
     * **อัตราค่าไฟมาตรฐานของค่าย {chosen_station['provider']}:** On-Peak `{provider_info['on_peak']:.2f} บาท/kWh` | Off-Peak `{provider_info['off_peak']:.2f} บาท/kWh`
     * **การตรวจสอบวันหยุดนักขัตฤกษ์ วันเสาร์-อาทิตย์ และช่วงเวลาอัตโนมัติ:**
       * เวลาออกเดินทางปัจจุบัน `{depart_dt.strftime('%H:%M น.')}` + เวลาขับขี่ `{int(drive_min)} นาที` = คาดว่าถึงตู้ชาร์จเวลา `{arrival_dt.strftime('%H:%M น.')}`
@@ -687,15 +723,24 @@ if not st.session_state.charge_logs or (
     st.session_state.charge_logs.append(current_entry)
 
 st.divider()
-btn_label = (
-    "ซ่อนประวัติการชาร์จ"
-    if st.session_state.show_history_panel
-    else f"แสดงประวัติการชาร์จ ({len(st.session_state.charge_logs)} รายการ)"
-)
-if st.button(btn_label):
-    st.session_state.show_history_panel = not st.session_state.show_history_panel
-    st.rerun()
+col_h1, col_h2 = st.columns([3, 1])
+with col_h1:
+    btn_label = (
+        "ซ่อนประวัติการชาร์จ"
+        if st.session_state.show_history_panel
+        else f"แสดงประวัติการชาร์จ ({len(st.session_state.charge_logs)} รายการ)"
+    )
+    if st.button(btn_label):
+        st.session_state.show_history_panel = not st.session_state.show_history_panel
+        st.rerun()
 
 if st.session_state.show_history_panel:
+    with col_h2:
+        if st.button("ล้างประวัติทั้งหมด"):
+            st.session_state.charge_logs = []
+            st.rerun()
     st.subheader("ประวัติการคำนวณ/ชาร์จในเซสชันนี้")
-    st.dataframe(pd.DataFrame(st.session_state.charge_logs[::-1]), use_container_width=True)
+    if st.session_state.charge_logs:
+        st.dataframe(pd.DataFrame(st.session_state.charge_logs[::-1]), use_container_width=True)
+    else:
+        st.info("ยังไม่มีประวัติการคำนวณในเซสชันนี้")
