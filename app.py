@@ -546,11 +546,10 @@ chosen_station = df_nearby.iloc[chosen_idx]
 # ลิงก์นำทาง Google Maps ไปยังจุดชาร์จที่เลือก + ป้ายบอกประเภทหัวชาร์จชัดเจน
 gmaps_nav_url = f"https://www.google.com/maps/dir/?api=1&destination={chosen_station['lat']},{chosen_station['lon']}"
 gmaps_place_url = f"https://www.google.com/maps/search/?api=1&query={chosen_station['lat']},{chosen_station['lon']}"
-st.markdown(
-    f"🔌 **ประเภทหัวชาร์จ:** `{chosen_station['charge_type']}` — **{chosen_station['connector']}** (กำลังไฟสูงสุด `{chosen_station['kw']} kW`)  
-"
-    f"📍 **นำทางไปยังจุดชาร์จที่เลือก:** [เปิดเส้นทางนำทางบน Google Maps]({gmaps_nav_url}) | [ดูตำแหน่งหมุดบน Google Maps]({gmaps_place_url})"
-)
+line_charger = f"🔌 **ประเภทหัวชาร์จ:** `{chosen_station['charge_type']}` — **{chosen_station['connector']}** (กำลังไฟสูงสุด `{chosen_station['kw']} kW`)"
+line_nav = f"📍 **นำทางไปยังจุดชาร์จที่เลือก:** [เปิดเส้นทางนำทางบน Google Maps]({gmaps_nav_url}) | [ดูตำแหน่งหมุดบน Google Maps]({gmaps_place_url})"
+st.markdown(f"{line_charger}  
+{line_nav}")
 
 if has_route:
     drive_km, drive_min = route_km, route_min
@@ -588,7 +587,7 @@ effective_target = max(soc_target, soc_before_charge)
 net_kwh_needed = battery_kwh * (effective_target - soc_before_charge) / 100.0
 billed_kwh = net_kwh_needed * (1.0 + charging_loss)
 
-# จำกัดกำลังไฟสูงสุดตามประเภทหัวชาร์จ (AC รถ Chery V23 รับสูงสุด 6.6-7 kW / DC สูงสุดตามตั้งค่า)
+# จำกัดกำลังไฟสูงสุดตามประเภทหัวชาร์จ
 station_max_kw = float(chosen_station["kw"])
 effective_vehicle_kw = max_dc_kw if chosen_station["charge_type"] == "DC Fast Charge" else min(7.0, station_max_kw)
 actual_charge_kw = min(station_max_kw, effective_vehicle_kw)
