@@ -157,63 +157,6 @@ def get_secret(key: str, default: str = "") -> str:
         pass
     return str(os.environ.get(key, default)).strip()
 
-def get_ev_provider_app_links(station_name: str, provider_name: str = "") -> tuple[str, str, str]:
-    """คืนค่า (ชื่อแอป, ลิงก์ iOS App Store, ลิงก์ Android Google Play) สำหรับเปิดแอปค่ายชาร์จโดยตรง"""
-    combined = f"{provider_name} {station_name}".upper()
-
-    if "PEA" in combined or "VOLTA" in combined:
-        return (
-            "PEA VOLTA",
-            "https://apps.apple.com/th/app/pea-volta/id1503297093",
-            "https://play.google.com/store/apps/details?id=com.pea.peavolta",
-        )
-    elif "PTT" in combined or "PLUZ" in combined or "ปตท" in combined:
-        return (
-            "EV Station PluZ",
-            "https://apps.apple.com/th/app/ev-station-pluz-pluz-happiness/id6535679105",
-            "https://play.google.com/store/apps/details?id=com.pttor.evstationpluz",
-        )
-    elif "ELEX" in combined or "EGAT" in combined or "กฟผ" in combined:
-        return (
-            "EleXA",
-            "https://apps.apple.com/th/app/elexa/id1557651291",
-            "https://play.google.com/store/apps/details?id=egat.smd.ev",
-        )
-    elif "EA " in combined or "ANYWHERE" in combined:
-        return (
-            "EA Anywhere",
-            "https://apps.apple.com/th/app/e-anywhere/id6480576942",
-            "https://play.google.com/store/apps/details?id=evapp.eaanywhere",
-        )
-    elif "IGREEN" in combined:
-        return (
-            "iGreen+",
-            "https://apps.apple.com/th/app/igreen/id6459449843",
-            "https://play.google.com/store/apps/details?id=uni.UNIBB6F75A",
-        )
-    elif "EVOLT" in combined:
-        return (
-            "EVolt",
-            "https://apps.apple.com/th/app/evolt/id1471528625",
-            "https://play.google.com/store/apps/details?id=th.evolt.echarge",
-        )
-    elif "REVER" in combined or "SHARGE" in combined:
-        return (
-            "RÊVERSHARGER",
-            "https://apps.apple.com/th/app/reversharger/id1492566430",
-            "https://play.google.com/store/apps/details?id=com.sharge.shargeapp",
-        )
-    elif "TESLA" in combined or "SUPERCHARGER" in combined:
-        return (
-            "Tesla",
-            "https://apps.apple.com/th/app/tesla/id582007913",
-            "https://play.google.com/store/apps/details?id=com.teslamotors.tesla",
-        )
-    else:
-        query = requests.utils.quote(f"{station_name} สถานีชาร์จ EV")
-        search_url = f"https://www.google.com/search?q={query}"
-        return f"ค้นหา '{station_name}'", search_url, search_url
-
 def is_valid_ev_name(name: str) -> bool:
     n = str(name).upper()
     return any(term in n for term in VALID_EV_TERMS)
@@ -808,22 +751,17 @@ chosen_idx = st.selectbox(
 chosen_idx = int(chosen_idx) if chosen_idx is not None else 0
 chosen_station = df_selectable.iloc[chosen_idx]
 
-# ลิงก์นำทาง Google Maps + ปุ่มลัดเปิดแอปค่ายชาร์จ (รองรับทั้ง iOS และ Android)
+# ลิงก์นำทาง Google Maps
 gmaps_nav_url = f"https://www.google.com/maps/dir/?api=1&destination={chosen_station['lat']},{chosen_station['lon']}"
 gmaps_place_url = f"https://www.google.com/maps/search/?api=1&query={chosen_station['lat']},{chosen_station['lon']}"
-app_name, ios_store_url, android_store_url = get_ev_provider_app_links(chosen_station["name"], chosen_station["provider"])
 
 st.markdown(f"🔌 **ประเภทหัวชาร์จ:** `{chosen_station['charge_type']}` — **{chosen_station['connector']}** (กำลังไฟสูงสุด `{chosen_station['kw']} kW`)")
 
-col_act1, col_act2, col_act3, col_act4 = st.columns([1.1, 1.1, 1.4, 1.4])
+col_act1, col_act2 = st.columns(2)
 with col_act1:
     st.link_button("🗺️ นำทาง Google Maps", url=gmaps_nav_url, use_container_width=True, type="primary")
 with col_act2:
     st.link_button("📍 ดูหมุดบนแผนที่", url=gmaps_place_url, use_container_width=True)
-with col_act3:
-    st.link_button(f"🍎 เปิดแอป {app_name} (iOS)", url=ios_store_url, use_container_width=True)
-with col_act4:
-    st.link_button(f"🤖 เปิดแอป {app_name} (Android)", url=android_store_url, use_container_width=True)
 
 # ช่วงที่ 1: จุดเริ่มต้น -> สถานีชาร์จที่เลือก
 drive_km, drive_min = get_osrm_route(start_lat, start_lon, chosen_station["lat"], chosen_station["lon"])
@@ -927,7 +865,8 @@ if has_route:
 
 with st.expander("รายละเอียดการตรวจสอบวันหยุด ช่วงเวลา On-Peak / Off-Peak และสูตรคำนวณ", expanded=True):
     leg2_detail = (
-        f"\n    * **ระยะทางช่วงที่ 2 (สถานี → ปลายทาง):** `{leg2_km:.1f} กม.` (~{int(leg2_min)} นาที | ใช้ไฟ `{leg2_km * consumption_rate:.2f} kWh` ≈ `{(leg2_km * consumption_rate / battery_kwh) * 100:.1f}%`)"
+        f"
+    * **ระยะทางช่วงที่ 2 (สถานี → ปลายทาง):** `{leg2_km:.1f} กม.` (~{int(leg2_min)} นาที | ใช้ไฟ `{leg2_km * consumption_rate:.2f} kWh` ≈ `{(leg2_km * consumption_rate / battery_kwh) * 100:.1f}%`)"
         if has_route
         else ""
     )
