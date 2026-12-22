@@ -4,9 +4,10 @@ import time
 from datetime import datetime, timezone
 from supabase import create_client, Client
 
-LONGDO_API_KEY = os.environ.get("LONGDO_API_KEY")
-SUPABASE_URL = os.environ.get("SUPABASE_URL")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
+LONGDO_API_KEY = os.environ.get("LONGDO_API_KEY", "").strip()
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
+
 
 TARGET_PROVINCES = ["10", "74", "75", "76", "77", "86"]
 SEARCH_KEYWORDS = ["EV Charger", "สถานีชาร์จ", "PEA VOLTA", "EV Station PluZ", "EleX", "EA Anywhere", "iGreen+"]
