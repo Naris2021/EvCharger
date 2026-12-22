@@ -787,114 +787,151 @@ st.subheader("⚡ ตารางสถานีชาร์จ & คำนว�
 if not filtered_stations:
     st.warning("ไม่พบสถานีชาร์จที่ตรงตามเกณฑ์สิ่งอำนวยความสะดวกหรือรัศมีที่กำหนด กรุณาปรับตัวกรองที่แถบด้านซ้าย")
 else:
-    with st.expander("📋 ดูตารางเปรียบเทียบสถานีชาร์จทั้งหมดที่ผ่านเกณฑ์", expanded=False):
-        df_st = pd.DataFrame([
-            {
-                "ชื่อสถานี": s["name"],
-                "ผู้ให้บริการ": s["provider"],
-                "ประเภท": s["type"],
-                "กำลังไฟ (kW)": s["power_kw"],
-                "หัวชาร์จ": s["connectors"],
-                "ห่างจุดเริ่มต้น (กม.)": s["dist_from_origin_km"],
-                "ห่างเส้นทาง/จุดค้นหา (กม.)": s["dist_from_route_km"],
-                "สิ่งอำนวยความสะดวก": ", ".join(s["amenities"])
-            }
-            for s in filtered_stations
-        ])
-        st.dataframe(df_st, use_container_width=True)
-
-    station_labels = [
-        f"{s['name']} | {s['type']} {s['power_kw']} kW | ห่างต้นทาง {s['dist_from_origin_km']} กม. ({len(s['amenities'])} สิ่งอำนวยความสะดวก)"
-        for s in filtered_stations
-    ]
-    selected_st_idx = st.selectbox("เลือกสถานีชาร์จที่ต้องการแวะ", range(len(station_labels)), format_func=lambda i: station_labels[i])
-    chosen_st = filtered_stations[selected_st_idx]
-
-    st.markdown(
-        "**สิ่งอำนวยความสะดวกที่สถานีนี้:** " +
-        (" • ".join([f"`{a}`" for a in chosen_st["amenities"]]) if chosen_st["amenities"] else "ไม่มีข้อมูล")
-    )
-
-    # 2-Column Battery Input
-    col_b1, col_b2 = st.columns(2)
-    with col_b1:
-        start_batt_pct = st.number_input("🔋 แบตเตอรี่เริ่มต้นออกจากจุดเริ่มต้น (%)", min_value=5, max_value=100, value=100, step=1)
-    with col_b2:
-        target_batt_pct = st.number_input("🎯 เป้าหมายแบตเตอรี่ที่ต้องการชาร์จ (%)", min_value=10, max_value=100, value=80, step=5)
-
-    # Calculate leg distance & arrival time
-    leg_to_st_km, leg_to_st_min, _, _ = get_osrm_route(
-        ((origin_geo["lat"], origin_geo["lon"]), (chosen_st["lat"], chosen_st["lon"]))
-    )
-    arrival_dt_th = now_th + timedelta(minutes=leg_to_st_min)
-    arr_tou_status, arr_tou_reason = get_thai_tou_status(arrival_dt_th)
-
-    kwh_used_to_st = leg_to_st_km / eff_km_kwh
-    pct_used_to_st = (kwh_used_to_st / batt_cap) * 100.0
-    arrival_batt_pct = max(0.0, start_batt_pct - pct_used_to_st)
-
-    pct_to_charge = max(0.0, target_batt_pct - arrival_batt_pct)
-    net_kwh_needed = (pct_to_charge / 100.0) * batt_cap
-    billed_kwh = net_kwh_needed * (1.0 + loss_pct / 100.0)
-
-    provider_info = PROVIDER_RATES.get(chosen_st["provider"], PROVIDER_RATES["Other / General"])
-    if chosen_st["type"] == "AC Normal Charge":
-        unit_rate = provider_info["ac"]
-        rate_rule_desc = f"เรต AC Normal Charge ของ {chosen_st['provider']}"
-    else:
-        unit_rate = provider_info["on_peak"] if arr_tou_status == "On-Peak" else provider_info["off_peak"]
-        rate_rule_desc = f"เรต DC {arr_tou_status} ของ {chosen_st['provider']} ({arr_tou_reason})"
-
-    est_cost_thb = billed_kwh * unit_rate
-    effective_kw = min(car_dc_max, chosen_st["power_kw"]) if chosen_st["type"] == "DC Fast Charge" else min(ev_spec["ac_max"], chosen_st["power_kw"])
-    est_charge_min = (billed_kwh / effective_kw) * 60.0 if effective_kw > 0 else 0.0
-
-    dest_arrival_pct = None
-    leg_to_dest_km = 0.0
-    if dest_geo and search_mode != "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว":
-        leg_to_dest_km, _, _, _ = get_osrm_route(
-            ((chosen_st["lat"], chosen_st["lon"]), (dest_geo["lat"], dest_geo["lon"]))
+    # --- เพิ่มปุ่มเลือกประเภทหัวชาร์จ และตัวเลือกเรียงลำดับ (Sort) ตรงนี้ ---
+    f_col1, f_col2 = st.columns([2, 1.5])
+    with f_col1:
+        quick_charger_btn = st.radio(
+            "🔌 เลือกประเภทหัวชาร์จด่วน",
+            ["ทั้งหมด (All)", "DC Fast Charge", "AC Normal Charge"],
+            horizontal=True
         )
-        pct_used_to_dest = ((leg_to_dest_km / eff_km_kwh) / batt_cap) * 100.0
-        dest_arrival_pct = max(0.0, target_batt_pct - pct_used_to_dest)
+    with f_col2:
+        sort_option = st.selectbox(
+            "🔃 เรียงลำดับสถานีตาม",
+            [
+                "ระยะทางใกล้จุดเริ่มต้นสุด",
+                "กำลังไฟสูงสุด (kW มาก -> น้อย)",
+                "ประเภทหัวชาร์จ (DC ก่อน AC)",
+                "ประเภทหัวชาร์จ (AC ก่อน DC)"
+            ]
+        )
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("แบตเมื่อถึงสถานี (อัตโนมัติ)", f"{arrival_batt_pct:.1f}%", f"-{pct_used_to_st:.1f}% ({leg_to_st_km:.1f} กม.)")
-    c2.metric("พลังงานที่ชาร์จเข้า (รวม Loss)", f"{billed_kwh:.2f} kWh", f"+{pct_to_charge:.1f}%")
-    c3.metric("ค่าไฟฟ้าโดยประมาณ", f"{est_cost_thb:.2f} บาท", f"{unit_rate:.2f} บ./หน่วย ({arr_tou_status})")
-    if dest_arrival_pct is not None:
-        c4.metric("เวลาชาร์จ & แบตถึงปลายทาง", f"{int(est_charge_min)} นาที", f"ถึงปลายทางเหลือ {dest_arrival_pct:.1f}%")
+    # กรองตามปุ่มที่เลือก
+    display_stations = list(filtered_stations)
+    if quick_charger_btn != "ทั้งหมด (All)":
+        display_stations = [s for s in display_stations if s["type"] == quick_charger_btn]
+
+    # เรียงลำดับตามตัวเลือก
+    if sort_option == "กำลังไฟสูงสุด (kW มาก -> น้อย)":
+        display_stations.sort(key=lambda x: (-x["power_kw"], x["dist_from_origin_km"]))
+    elif sort_option == "ประเภทหัวชาร์จ (DC ก่อน AC)":
+        display_stations.sort(key=lambda x: (0 if x["type"] == "DC Fast Charge" else 1, x["dist_from_origin_km"]))
+    elif sort_option == "ประเภทหัวชาร์จ (AC ก่อน DC)":
+        display_stations.sort(key=lambda x: (0 if x["type"] == "AC Normal Charge" else 1, x["dist_from_origin_km"]))
     else:
-        c4.metric("เวลาชาร์จโดยประมาณ", f"{int(est_charge_min)} นาที", f"กำลังไฟเฉลี่ย {effective_kw:.1f} kW")
+        display_stations.sort(key=lambda x: x["dist_from_origin_km"])
 
-    # Detailed Formula & TOU Breakdown Box
-    with st.expander("🧮 ดูรายละเอียดสูตรคำนวณพลังงานรวม Loss และเงื่อนไขเรตค่าไฟ On-Peak / Off-Peak", expanded=True):
-        st.markdown(f"""
+    if not display_stations:
+        st.info(f"ไม่พบสถานีประเภท {quick_charger_btn} ในรายการที่กรองไว้")
+    else:
+        with st.expander("📋 ดูตารางเปรียบเทียบสถานีชาร์จทั้งหมดที่ผ่านเกณฑ์", expanded=False):
+            df_st = pd.DataFrame([
+                {
+                    "ชื่อสถานี": s["name"],
+                    "ผู้ให้บริการ": s["provider"],
+                    "ประเภท": s["type"],
+                    "กำลังไฟ (kW)": s["power_kw"],
+                    "หัวชาร์จ": s["connectors"],
+                    "ห่างจุดเริ่มต้น (กม.)": s["dist_from_origin_km"],
+                    "ห่างเส้นทาง/จุดค้นหา (กม.)": s["dist_from_route_km"],
+                    "สิ่งอำนวยความสะดวก": ", ".join(s["amenities"])
+                }
+                for s in display_stations
+            ])
+            st.dataframe(df_st, use_container_width=True)
+
+        station_labels = [
+            f"{s['name']} | {s['type']} {s['power_kw']} kW | ห่างต้นทาง {s['dist_from_origin_km']} กม. ({len(s['amenities'])} สิ่งอำนวยความสะดวก)"
+            for s in display_stations
+        ]
+        selected_st_idx = st.selectbox("เลือกสถานีชาร์จที่ต้องการแวะ", range(len(station_labels)), format_func=lambda i: station_labels[i])
+        chosen_st = display_stations[selected_st_idx]
+
+        st.markdown(
+            "**สิ่งอำนวยความสะดวกที่สถานีนี้:** " +
+            (" • ".join([f"`{a}`" for a in chosen_st["amenities"]]) if chosen_st["amenities"] else "ไม่มีข้อมูล")
+        )
+
+        # 2-Column Battery Input
+        col_b1, col_b2 = st.columns(2)
+        with col_b1:
+            start_batt_pct = st.number_input("🔋 แบตเตอรี่เริ่มต้นออกจากจุดเริ่มต้น (%)", min_value=5, max_value=100, value=100, step=1)
+        with col_b2:
+            target_batt_pct = st.number_input("🎯 เป้าหมายแบตเตอรี่ที่ต้องการชาร์จ (%)", min_value=10, max_value=100, value=80, step=5)
+
+        # Calculate leg distance & arrival time
+        leg_to_st_km, leg_to_st_min, _, _ = get_osrm_route(
+            ((origin_geo["lat"], origin_geo["lon"]), (chosen_st["lat"], chosen_st["lon"]))
+        )
+        arrival_dt_th = now_th + timedelta(minutes=leg_to_st_min)
+        arr_tou_status, arr_tou_reason = get_thai_tou_status(arrival_dt_th)
+
+        kwh_used_to_st = leg_to_st_km / eff_km_kwh
+        pct_used_to_st = (kwh_used_to_st / batt_cap) * 100.0
+        arrival_batt_pct = max(0.0, start_batt_pct - pct_used_to_st)
+
+        pct_to_charge = max(0.0, target_batt_pct - arrival_batt_pct)
+        net_kwh_needed = (pct_to_charge / 100.0) * batt_cap
+        billed_kwh = net_kwh_needed * (1.0 + loss_pct / 100.0)
+
+        provider_info = PROVIDER_RATES.get(chosen_st["provider"], PROVIDER_RATES["Other / General"])
+        if chosen_st["type"] == "AC Normal Charge":
+            unit_rate = provider_info["ac"]
+            rate_rule_desc = f"เรต AC Normal Charge ของ {chosen_st['provider']}"
+        else:
+            unit_rate = provider_info["on_peak"] if arr_tou_status == "On-Peak" else provider_info["off_peak"]
+            rate_rule_desc = f"เรต DC {arr_tou_status} ของ {chosen_st['provider']} ({arr_tou_reason})"
+
+        est_cost_thb = billed_kwh * unit_rate
+        effective_kw = min(car_dc_max, chosen_st["power_kw"]) if chosen_st["type"] == "DC Fast Charge" else min(ev_spec["ac_max"], chosen_st["power_kw"])
+        est_charge_min = (billed_kwh / effective_kw) * 60.0 if effective_kw > 0 else 0.0
+
+        dest_arrival_pct = None
+        leg_to_dest_km = 0.0
+        if dest_geo and search_mode != "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว":
+            leg_to_dest_km, _, _, _ = get_osrm_route(
+                ((chosen_st["lat"], chosen_st["lon"]), (dest_geo["lat"], dest_geo["lon"]))
+            )
+            pct_used_to_dest = ((leg_to_dest_km / eff_km_kwh) / batt_cap) * 100.0
+            dest_arrival_pct = max(0.0, target_batt_pct - pct_used_to_dest)
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("แบตเมื่อถึงสถานี (อัตโนมัติ)", f"{arrival_batt_pct:.1f}%", f"-{pct_used_to_st:.1f}% ({leg_to_st_km:.1f} กม.)")
+        c2.metric("พลังงานที่ชาร์จเข้า (รวม Loss)", f"{billed_kwh:.2f} kWh", f"+{pct_to_charge:.1f}%")
+        c3.metric("ค่าไฟฟ้าโดยประมาณ", f"{est_cost_thb:.2f} บาท", f"{unit_rate:.2f} บ./หน่วย ({arr_tou_status})")
+        if dest_arrival_pct is not None:
+            c4.metric("เวลาชาร์จ & แบตถึงปลายทาง", f"{int(est_charge_min)} นาที", f"ถึงปลายทางเหลือ {dest_arrival_pct:.1f}%")
+        else:
+            c4.metric("เวลาชาร์จโดยประมาณ", f"{int(est_charge_min)} นาที", f"กำลังไฟเฉลี่ย {effective_kw:.1f} kW")
+
+        # Detailed Formula & TOU Breakdown Box
+        with st.expander("🧮 ดูรายละเอียดสูตรคำนวณพลังงานรวม Loss และเงื่อนไขเรตค่าไฟ On-Peak / Off-Peak", expanded=True):
+            st.markdown(f"""
 - **เวลาคาดว่าจะถึงสถานีชาร์จ:** `{arrival_dt_th.strftime('%d/%m/%Y %H:%M น.')}` (ใช้เวลาเดินทาง `{int(leg_to_st_min)} นาที` ระยะทาง `{leg_to_st_km:.1f} กม.`)
 - **เงื่อนไขช่วงเวลาค่าไฟฟ้า (TOU):** เลือกใช้ **{arr_tou_status}** อัตโนมัติ เนื่องจาก *{arr_tou_reason}*
 - **อัตราค่าไฟฟ้าที่ใช้คำนวณ:** `{unit_rate:.2f} บาท/หน่วย` ({rate_rule_desc} | เปรียบเทียบ On-Peak: `{provider_info['on_peak']:.2f}` บ. vs Off-Peak: `{provider_info['off_peak']:.2f}` บ.)
 - **สูตรคำนวณพลังงานสุทธิเข้าแบตเตอรี่:** `({target_batt_pct}% - {arrival_batt_pct:.1f}%) ÷ 100 × {batt_cap} kWh = {net_kwh_needed:.2f} kWh`
 - **สูตรคำนวณหน่วยไฟที่ตู้จ่ายจริง (รวม Loss {loss_pct:.0f}%):** `{net_kwh_needed:.2f} kWh × (1 + {loss_pct / 100:.2f}) = {billed_kwh:.2f} kWh`
 - **สูตรคำนวณค่าไฟฟ้าสุทธิ:** `{billed_kwh:.2f} kWh × {unit_rate:.2f} บาท/หน่วย = {est_cost_thb:.2f} บาท`
-        """)
+            """)
 
-    col_act1, col_act2 = st.columns(2)
-    with col_act1:
-        st_nav_url = f"https://www.google.com/maps/dir/?api=1&origin={origin_geo['lat']},{origin_geo['lon']}&destination={chosen_st['lat']},{chosen_st['lon']}&travelmode=driving"
-        st.link_button(f"📍 นำทางไปสถานี {chosen_st['name']}", st_nav_url, use_container_width=True)
-    with col_act2:
-        if st.button("💾 บันทึกประวัติการคำนวณชาร์จ", use_container_width=True):
-            st.session_state.charging_history.append({
-                "เวลา": arrival_dt_th.strftime("%Y-%m-%d %H:%M"),
-                "สถานี": chosen_st["name"],
-                "ผู้ให้บริการ": chosen_st["provider"],
-                "ช่วงเวลาไฟ": arr_tou_status,
-                "แบตเข้า (%)": round(arrival_batt_pct, 1),
-                "แบตออก (%)": target_batt_pct,
-                "หน่วยไฟ (kWh)": round(billed_kwh, 2),
-                "ค่าไฟ (บาท)": round(est_cost_thb, 2)
-            })
-            st.success("บันทึกข้อมูลลงประวัติเรียบร้อยแล้ว")
+        col_act1, col_act2 = st.columns(2)
+        with col_act1:
+            st_nav_url = f"https://google.com{origin_geo['lat']},{origin_geo['lon']}&destination={chosen_st['lat']},{chosen_st['lon']}&travelmode=driving"
+            st.link_button(f"📍 นำทางไปสถานี {chosen_st['name']}", st_nav_url, use_container_width=True)
+        with col_act2:
+            if st.button("💾 บันทึกประวัติการคำนวณชาร์จ", use_container_width=True):
+                st.session_state.charging_history.append({
+                    "เวลา": arrival_dt_th.strftime("%Y-%m-%d %H:%M"),
+                    "สถานี": chosen_st["name"],
+                    "ผู้ให้บริการ": chosen_st["provider"],
+                    "ช่วงเวลาไฟ": arr_tou_status,
+                    "แบตเข้า (%)": round(arrival_batt_pct, 1),
+                    "แบตออก (%)": target_batt_pct,
+                    "หน่วยไฟ (kWh)": round(billed_kwh, 2),
+                    "ค่าไฟ (บาท)": round(est_cost_thb, 2)
+                })
+                st.success("บันทึกข้อมูลลงประวัติเรียบร้อยแล้ว")
 
 # ==========================================
 # 10. CHARGING HISTORY TOGGLE
