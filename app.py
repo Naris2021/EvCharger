@@ -864,25 +864,26 @@ if has_route:
         )
 
 with st.expander("รายละเอียดการตรวจสอบวันหยุด ช่วงเวลา On-Peak / Off-Peak และสูตรคำนวณ", expanded=True):
-    leg2_detail = (
-        f"
-    * **ระยะทางช่วงที่ 2 (สถานี → ปลายทาง):** `{leg2_km:.1f} กม.` (~{int(leg2_min)} นาที | ใช้ไฟ `{leg2_km * consumption_rate:.2f} kWh` ≈ `{(leg2_km * consumption_rate / battery_kwh) * 100:.1f}%`)"
-        if has_route
-        else ""
-    )
-    st.markdown(f"""
-    * **รุ่นรถที่ใช้งาน:** `{selected_car}` ({'ล็อกค่าสเปกไว้' if lock_car else 'ปลดล็อกแก้ไขได้'}) | แบต `{battery_kwh} kWh` | ชาร์จ DC สูงสุด `{max_dc_kw} kW`
-    * **สถานีที่เลือก:** {chosen_station['name']} | **ผู้ให้บริการ:** {chosen_station['provider']} (แอปสั่งชาร์จ: `{provider_info['app']}`)
-    * **ประเภทและหัวชาร์จ:** **{chosen_station['charge_type']}** (`{chosen_station['connector']}` | ตู้จ่ายสูงสุด `{chosen_station['kw']} kW` / รถรับจริง `{actual_charge_kw:.1f} kW`)
-    * **ลิงก์นำทาง Google Maps:** [เปิดเส้นทางนำทางไปยังตู้ชาร์จ]({gmaps_nav_url})
-    * **ระยะทางช่วงที่ 1 (จุดเริ่มต้น → สถานี):** `{drive_km:.1f} กม.` (~{int(drive_min)} นาที | ใช้ไฟ `{used_kwh_drive:.2f} kWh` ≈ `{soc_drop_drive:.1f}%` จากแบตตั้งต้น `{soc_start_now:.1f}%`){leg2_detail}
-    * **อัตราค่าไฟมาตรฐานของค่าย {chosen_station['provider']}:** On-Peak `{provider_info['on_peak']:.2f} บาท/kWh` | Off-Peak `{provider_info['off_peak']:.2f} บาท/kWh`
-    * **การตรวจสอบวันหยุดนักขัตฤกษ์ วันเสาร์-อาทิตย์ และช่วงเวลาอัตโนมัติ:**
-      * เวลาออกเดินทางปัจจุบัน `{depart_dt.strftime('%H:%M น.')}` + เวลาขับขี่ `{int(drive_min)} นาที` = คาดว่าถึงตู้ชาร์จเวลา `{arrival_dt.strftime('%H:%M น.')}`
-      * **ผลการตรวจสอบ:** {rule_reason} → ระบบเลือกใช้เรต **{period} ({rate_baht:.2f} บาท/kWh)** อัตโนมัติ
-    * **สูตรคำนวณพลังงานรวม Loss:** `({battery_kwh} kWh × ({effective_target:.1f}% - {soc_before_charge:.1f}%) / 100) × (1 + {charging_loss*100:.0f}% Loss) = {billed_kwh:.2f} kWh`
-    * **สูตรคำนวณค่าใช้จ่ายสุทธิ:** `{billed_kwh:.2f} kWh × {rate_baht:.2f} บาท/kWh = {total_cost:.2f} บาท`
-    """)
+    leg2_detail = ""
+    if has_route:
+        leg2_kwh_val = leg2_km * consumption_rate
+        leg2_pct_val = (leg2_kwh_val / battery_kwh) * 100.0
+        leg2_detail = f"\n    * **ระยะทางช่วงที่ 2 (สถานี → ปลายทาง):** `{leg2_km:.1f} กม.` (~{int(leg2_min)} นาที | ใช้ไฟ `{leg2_kwh_val:.2f} kWh` ≈ `{leg2_pct_val:.1f}%`)"
+
+    summary_lines = [
+        f"* **รุ่นรถที่ใช้งาน:** `{selected_car}` ({'ล็อกค่าสเปกไว้' if lock_car else 'ปลดล็อกแก้ไขได้'}) | แบต `{battery_kwh} kWh` | ชาร์จ DC สูงสุด `{max_dc_kw} kW`",
+        f"* **สถานีที่เลือก:** {chosen_station['name']} | **ผู้ให้บริการ:** {chosen_station['provider']} (แอปสั่งชาร์จ: `{provider_info['app']}`)",
+        f"* **ประเภทและหัวชาร์จ:** **{chosen_station['charge_type']}** (`{chosen_station['connector']}` | ตู้จ่ายสูงสุด `{chosen_station['kw']} kW` / รถรับจริง `{actual_charge_kw:.1f} kW`)",
+        f"* **ลิงก์นำทาง Google Maps:** [เปิดเส้นทางนำทางไปยังตู้ชาร์จ]({gmaps_nav_url})",
+        f"* **ระยะทางช่วงที่ 1 (จุดเริ่มต้น → สถานี):** `{drive_km:.1f} กม.` (~{int(drive_min)} นาที | ใช้ไฟ `{used_kwh_drive:.2f} kWh` ≈ `{soc_drop_drive:.1f}%` จากแบตตั้งต้น `{soc_start_now:.1f}%`){leg2_detail}",
+        f"* **อัตราค่าไฟมาตรฐานของค่าย {chosen_station['provider']}:** On-Peak `{provider_info['on_peak']:.2f} บาท/kWh` | Off-Peak `{provider_info['off_peak']:.2f} บาท/kWh`",
+        "* **การตรวจสอบวันหยุดนักขัตฤกษ์ วันเสาร์-อาทิตย์ และช่วงเวลาอัตโนมัติ:**",
+        f"  * เวลาออกเดินทางปัจจุบัน `{depart_dt.strftime('%H:%M น.')}` + เวลาขับขี่ `{int(drive_min)} นาที` = คาดว่าถึงตู้ชาร์จเวลา `{arrival_dt.strftime('%H:%M น.')}`",
+        f"  * **ผลการตรวจสอบ:** {rule_reason} → ระบบเลือกใช้เรต **{period} ({rate_baht:.2f} บาท/kWh)** อัตโนมัติ",
+        f"* **สูตรคำนวณพลังงานรวม Loss:** `({battery_kwh} kWh × ({effective_target:.1f}% - {soc_before_charge:.1f}%) / 100) × (1 + {charging_loss*100:.0f}% Loss) = {billed_kwh:.2f} kWh`",
+        f"* **สูตรคำนวณค่าใช้จ่ายสุทธิ:** `{billed_kwh:.2f} kWh × {rate_baht:.2f} บาท/kWh = {total_cost:.2f} บาท`",
+    ]
+    st.markdown("\n".join(summary_lines))
 
 # --- เก็บประวัติไว้ใน Session และแสดงเฉพาะเมื่อกดปุ่มแสดงประวัติการชาร์จเท่านั้น ---
 current_entry = {
