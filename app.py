@@ -157,24 +157,102 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
-@st.cache_data(ttl=3600)
+def normalize_thai_query(text: str) -> str:
+    """แก้ไขคำสะกดคลาดเคลื่อนที่พบบ่อยในภาษาไทยให้อัตโนมัติ"""
+    t = text.strip()
+    typos = {
+        "สุขุวิท": "สุขุมวิท",
+        "สุขุมวิท ": "สุขุมวิท ",
+        "พหลโยธิน": "พหลโยธิน",
+        "ประจวบคีรีขัน": "ประจวบคีรีขันธ์",
+        "เพชรบุร": "เพชรบุรี",
+        "ชะอำ": "ชะอำ",
+        "กรุงเทพฯ": "กรุงเทพมหานคร",
+    }
+    for wrong, right in typos.items():
+        if wrong in t and right not in t:
+            t = t.replace(wrong, right)
+    return t
+
+def _search_longdo(keyword: str, longdo_key: str):
+    if not longdo_key:
+        return None
+    headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://map.longdo.com/"}
+    for endpoint in (
+        "https://search.longdo.com/mapsearch/json/search",
+        "https://search.longdo.com/smartsearch/json/search",
+    ):
+        try:
+            resp = requests.get(
+                endpoint,
+                params={"keyword": keyword, "limit": 1, "key": longdo_key},
+                headers=headers,
+                timeout=8,
+            )
+            if resp.status_code == 200 and resp.text.strip().startswith("{"):
+                data = resp.json().get("data", [])
+                if data and data[0].get("lat") is not None and data[0].get("lon") is not None:
+                    return float(data[0]["lat"]), float(data[0]["lon"]), data[0].get("name", keyword)
+        except Exception:
+            pass
+    return None
+
+def _search_nominatim(keyword: str):
+    headers = {"User-Agent": "EVPlannerTH/2.0 (contact: admin@evplanner.local)"}
+    for query_str in (keyword, f"{keyword} ประเทศไทย"):
+        try:
+            resp = requests.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"q": query_str, "format": "json", "limit": 1, "countrycodes": "th"},
+                headers=headers,
+                timeout=8,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if data:
+                    return float(data[0]["lat"]), float(data[0]["lon"]), data[0].get("display_name", keyword).split(",")[0]
+        except Exception:
+            pass
+    return None
+
+def _search_photon(keyword: str):
+    """ตัวสำรอง Komoot Photon API (รองรับภาษาไทยและพิมพ์ตกหล่นได้ดี ไม่ติด Rate Limit ง่าย)"""
+    try:
+        resp = requests.get(
+            "https://photon.komoot.io/api/",
+            params={"q": f"{keyword} Thailand", "limit": 1},
+            headers={"User-Agent": "EVPlannerTH/2.0"},
+            timeout=8,
+        )
+        if resp.status_code == 200:
+            feats = resp.json().get("features", [])
+            if feats:
+                coords = feats[0]["geometry"]["coordinates"]
+                props = feats[0].get("properties", {})
+                name = props.get("name") or props.get("street") or props.get("city") or keyword
+                return float(coords[1]), float(coords[0]), name
+    except Exception:
+        pass
+    return None
+
+@st.cache_data(ttl=3600, show_spinner=False)
 def geocode_place(query: str, longdo_key: str):
-    """รองรับลิงก์ Google Maps (ย่อ/เต็ม), พิกัด lat,lon และชื่อสถานที่ ทำงานทันทีเมื่อพิมพ์"""
-    q = query.strip()
-    if not q:
+    """รองรับลิงก์ Google Maps (ย่อ/เต็ม), พิกัด lat,lon และชื่อสถานที่ (รวมคำพิมพ์ตกหล่น)"""
+    raw_q = query.strip()
+    if not raw_q:
         return None
 
     # 1. ลิงก์ Google Maps (maps.app.goo.gl / goo.gl / google.com/maps)
-    if q.startswith(("http://", "https://")):
+    if raw_q.startswith(("http://", "https://")):
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
-        final_url = q
+        final_url = raw_q
         html_body = ""
         try:
-            resp = requests.get(q, headers=headers, allow_redirects=True, timeout=10)
+            resp = requests.get(raw_q, headers=headers, allow_redirects=True, timeout=10)
             final_url = resp.url
-            html_body = resp.text[:15000]
+            html_body = resp.text[:20000]
         except Exception:
             pass
 
@@ -203,8 +281,8 @@ def geocode_place(query: str, longdo_key: str):
                         return lat, lon, place_name
 
     # 2. พิกัด lat, lon ตรงๆ
-    if "," in q:
-        parts = [p.strip() for p in q.split(",")]
+    if "," in raw_q:
+        parts = [p.strip() for p in raw_q.split(",")]
         if len(parts) == 2:
             try:
                 lat, lon = float(parts[0]), float(parts[1])
@@ -212,39 +290,33 @@ def geocode_place(query: str, longdo_key: str):
             except ValueError:
                 pass
 
-    # 3. ค้นหาจาก Longdo Map Search API
-    if longdo_key:
-        try:
-            resp = requests.get(
-                "https://search.longdo.com/mapsearch/json/search",
-                params={"keyword": q, "limit": 1, "key": longdo_key},
-                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://map.longdo.com/"},
-                timeout=10,
-            )
-            if resp.status_code == 200 and resp.text.strip().startswith("{"):
-                data = resp.json().get("data", [])
-                if data:
-                    return float(data[0]["lat"]), float(data[0]["lon"]), data[0].get("name", q)
-        except Exception:
-            pass
+    # เตรียมคำค้นทั้งแบบแก้คำสะกดแล้ว และตัดคำย่อย (เช่น "หัวหิน ประจวบคีรีขันธ์" -> "หัวหิน")
+    clean_q = normalize_thai_query(raw_q)
+    candidates = [clean_q]
+    if clean_q != raw_q:
+        candidates.append(raw_q)
+    first_token = clean_q.split()[0] if len(clean_q.split()) > 1 else ""
+    if first_token and len(first_token) >= 3 and first_token not in candidates:
+        candidates.append(first_token)
 
-    # 4. สำรองด้วย OpenStreetMap Nominatim
-    try:
-        resp = requests.get(
-            "https://nominatim.openstreetmap.org/search",
-            params={"q": f"{q} Thailand", "format": "json", "limit": 1},
-            headers={"User-Agent": "EVPlannerTH/1.0"},
-            timeout=10,
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            if data:
-                return float(data[0]["lat"]), float(data[0]["lon"]), data[0].get("display_name", q)
-    except Exception:
-        pass
+    for cand in candidates:
+        res = _search_longdo(cand, longdo_key)
+        if res:
+            return res
+
+    for cand in candidates:
+        res = _search_photon(cand)
+        if res:
+            return res
+
+    for cand in candidates:
+        res = _search_nominatim(cand)
+        if res:
+            return res
+
     return None
 
-@st.cache_data(ttl=1800)
+@st.cache_data(ttl=1800, show_spinner=False)
 def get_osrm_route(lat1: float, lon1: float, lat2: float, lon2: float):
     try:
         url = f"https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}"
@@ -261,7 +333,6 @@ def get_osrm_route(lat1: float, lon1: float, lat2: float, lon2: float):
     return est_km, (est_km / 70.0) * 60.0
 
 def determine_tariff_auto(provider: str, arrival_dt: datetime):
-    """ตรวจสอบวันหยุดนักขัตฤกษ์ วันเสาร์-อาทิตย์ และเวลาถึงตู้ เพื่อเลือกเรต On-Peak / Off-Peak อัตโนมัติ"""
     info = PROVIDERS.get(provider, PROVIDERS["อื่นๆ"])
     weekday_th = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"][arrival_dt.weekday()]
     is_weekend = arrival_dt.weekday() >= 5
@@ -330,7 +401,7 @@ max_dc_kw = st.sidebar.number_input("กำลังชาร์จ DC สูง
 charging_loss = st.sidebar.slider("Charging Loss (%)", 0, 15, int(DEFAULT_CHARGING_LOSS * 100)) / 100.0
 consumption_rate = st.sidebar.number_input("อัตราสิ้นเปลืองเฉลี่ย (kWh/กม.)", value=DEFAULT_CONSUMPTION_KWH_PER_KM, min_value=0.08, max_value=0.40, step=0.005, format="%.3f")
 
-# --- Main UI (คงรูปแบบการเลือกโหมดการเดินทางไว้แบบเดิม และทำงานอัตโนมัติทันทีไม่ต้องกดปุ่ม) ---
+# --- Main UI ---
 st.title("EV Route & Charging Calculator (Thailand)")
 
 mode = st.radio(
@@ -355,7 +426,7 @@ if mode == "ค้นหาใกล้พิกัดปัจจุบัน (
             st.session_state.gps_lat, st.session_state.gps_lon, found_name = geo
             st.success(f"พิกัดจุดอ้างอิง: **{found_name}** (`{st.session_state.gps_lat:.6f}, {st.session_state.gps_lon:.6f}`)")
         else:
-            st.error("ไม่สามารถดึงพิกัดจากลิงก์หรือข้อความนี้ได้ กรุณาลองวางลิงก์เต็มหรือพิมพ์ชื่อสถานที่")
+            st.error(f"ไม่พบพิกัดของ '{quick_place}' กรุณาลองพิมพ์ชื่อให้ชัดเจนขึ้นหรือวางลิงก์ Google Maps")
 
     c1, c2, c3 = st.columns([2, 2, 1])
     with c1:
@@ -402,7 +473,12 @@ else:
                         wp_nav = f"https://www.google.com/maps/dir/?api=1&destination={wp['lat']},{wp['lon']}"
                         st.markdown(f"- **จุดแวะที่ {step_no} (ช่วง กม.ที่ ~{km_mark:.0f}):** {wp['name']} (`{wp['provider']}` | {wp['kw']} kW) — [นำทาง Google Maps]({wp_nav})")
     else:
-        st.warning("ไม่พบพิกัดต้นทางหรือปลายทาง ระบบจะแสดงสถานีใกล้พิกัดเริ่มต้นแทน")
+        missing_parts = []
+        if not geo_o:
+            missing_parts.append(f"ต้นทาง (`{st.session_state.origin_text}`)")
+        if not geo_d:
+            missing_parts.append(f"ปลายทาง (`{st.session_state.dest_text}`)")
+        st.warning(f"ไม่พบพิกัดของ {' และ '.join(missing_parts)} ระบบแสดงสถานีใกล้พิกัดเริ่มต้นแทน")
 
 # --- กรองและเรียงลำดับสถานี ---
 provider_options = ["ทั้งหมด"] + sorted(df_stations["provider"].unique().tolist())
@@ -520,4 +596,3 @@ if not st.session_state.charge_logs or (
 
 st.subheader("ประวัติการคำนวณล่าสุดในเซสชันนี้")
 st.dataframe(pd.DataFrame(st.session_state.charge_logs[::-1]), use_container_width=True)
-
