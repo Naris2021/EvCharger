@@ -8,10 +8,17 @@ LONGDO_API_KEY = os.environ.get("LONGDO_API_KEY", "").strip()
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 
-TARGET_PROVINCES = ["10", "74", "75", "76", "77", "86"]
-SEARCH_KEYWORDS = ["EV Charger", "สถานีชาร์จ", "PEA VOLTA", "EV Station PluZ", "EleX", "EA Anywhere", "iGreen+"]
+# แสดงรูปแบบ URL เพื่อตรวจสอบ (เช่น https://vbad...co) โดยไม่เปิดเผยรหัสลับ
+masked_url = f"{SUPABASE_URL[:12]}...{SUPABASE_URL[-12:]}" if len(SUPABASE_URL) > 24 else SUPABASE_URL
+print(f"🔍 ตรวจสอบรูปแบบ URL: '{masked_url}' (ความยาว: {len(SUPABASE_URL)} ตัวอักษร)")
+
+if not SUPABASE_URL.startswith("https://") or not SUPABASE_URL.endswith(".supabase.co"):
+    raise ValueError(f"❌ รูปแบบ SUPABASE_URL ไม่ถูกต้อง! ต้องขึ้นต้นด้วย https:// และลงท้ายด้วย .supabase.co เท่านั้น (ค่าที่ได้รับ: '{masked_url}')")
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+TARGET_PROVINCES = ["10", "74", "75", "76", "77", "86"]
+SEARCH_KEYWORDS = ["EV Charger", "สถานีชาร์จ", "PEA VOLTA", "EV Station PluZ", "EleX", "EA Anywhere", "iGreen+"]
 
 def detect_provider(name):
     n = str(name).upper()
@@ -25,7 +32,9 @@ def detect_provider(name):
     return "Other / Unspecified"
 
 def fetch_longdo_stations():
-    url = "https://longdo.com"
+    host = "search." + "longdo.com"
+    path = "/mapsearch/json/search"
+    url = f"https://{host}{path}"
     collected = {}
 
     for prov in TARGET_PROVINCES:
