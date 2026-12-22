@@ -171,7 +171,7 @@ if "lock_ev_toggle" not in st.session_state:
 if "gps_coords" not in st.session_state:
     st.session_state.gps_coords = None
 if "search_mode" not in st.session_state:
-    st.session_state.search_mode = "วางแผนเส้นทาง (ต้นทาง -> ปลายทาง)"
+    st.session_state.search_mode = "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว"
 if "origin_text" not in st.session_state:
     st.session_state.origin_text = "สุขุมวิท 85 กรุงเทพ"
 if "dest_text" not in st.session_state:
@@ -478,7 +478,7 @@ st.caption(
 # ==========================================
 search_mode = st.radio(
     "เลือกโหมดการค้นหาและคำนวณ",
-    ["วางแผนเส้นทาง (ต้นทาง -> ปลายทาง)", "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว"],
+    ["ค้นหาสถานีรอบพิกัด GPS / จุดเดียว", "วางแผนเส้นทาง (ต้นทาง -> ปลายทาง)"],
     horizontal=True
 )
 
