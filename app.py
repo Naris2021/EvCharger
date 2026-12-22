@@ -775,7 +775,7 @@ if has_route and dest_lat is not None and dest_lon is not None:
 used_kwh_drive = drive_km * consumption_rate
 soc_drop_drive = (used_kwh_drive / battery_kwh) * 100.0
 
-col_s1, col_s2, col_s3 = st.columns(3)
+col_s1, col_s2 = st.columns(2)
 with col_s1:
     soc_start_now = st.number_input(
         "แบตเตอรี่ปัจจุบันในรถ (%)",
@@ -786,21 +786,7 @@ with col_s1:
         format="%.1f",
         key="soc_start_now_input",
     )
-
-est_soc_at_station = soc_start_now - soc_drop_drive
-soc_before_charge_default = max(0.0, round(est_soc_at_station, 1))
-
 with col_s2:
-    soc_before_charge = st.number_input(
-        "แบตคงเหลือเมื่อถึงตู้ชาร์จ (%)",
-        min_value=0.0,
-        max_value=100.0,
-        value=soc_before_charge_default,
-        step=1.0,
-        format="%.1f",
-        help="ระบบคำนวณให้อัตโนมัติจากแบตปัจจุบันลบระยะทางขับขี่ (สามารถปรับแก้เองได้)",
-    )
-with col_s3:
     soc_target = st.number_input(
         "เป้าหมายการชาร์จ (%)",
         min_value=1.0,
@@ -810,6 +796,9 @@ with col_s3:
         format="%.1f",
         key="soc_target_input",
     )
+
+est_soc_at_station = soc_start_now - soc_drop_drive
+soc_before_charge = max(0.0, round(est_soc_at_station, 1))
 
 # --- ระบบแจ้งเตือนแบตเตอรี่วิกฤต (Critical Battery Alert) ---
 if est_soc_at_station <= 0.0:
