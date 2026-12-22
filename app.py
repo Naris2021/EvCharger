@@ -162,11 +162,8 @@ def normalize_thai_query(text: str) -> str:
     t = text.strip()
     typos = {
         "สุขุวิท": "สุขุมวิท",
-        "สุขุมวิท ": "สุขุมวิท ",
-        "พหลโยธิน": "พหลโยธิน",
         "ประจวบคีรีขัน": "ประจวบคีรีขันธ์",
         "เพชรบุร": "เพชรบุรี",
-        "ชะอำ": "ชะอำ",
         "กรุงเทพฯ": "กรุงเทพมหานคร",
     }
     for wrong, right in typos.items():
@@ -216,7 +213,7 @@ def _search_nominatim(keyword: str):
     return None
 
 def _search_photon(keyword: str):
-    """ตัวสำรอง Komoot Photon API (รองรับภาษาไทยและพิมพ์ตกหล่นได้ดี ไม่ติด Rate Limit ง่าย)"""
+    """ตัวสำรอง Komoot Photon API"""
     try:
         resp = requests.get(
             "https://photon.komoot.io/api/",
@@ -290,7 +287,6 @@ def geocode_place(query: str, longdo_key: str):
             except ValueError:
                 pass
 
-    # เตรียมคำค้นทั้งแบบแก้คำสะกดแล้ว และตัดคำย่อย (เช่น "หัวหิน ประจวบคีรีขันธ์" -> "หัวหิน")
     clean_q = normalize_thai_query(raw_q)
     candidates = [clean_q]
     if clean_q != raw_q:
@@ -385,6 +381,8 @@ if "dest_text" not in st.session_state:
     st.session_state.dest_text = "หัวหิน ประจวบคีรีขันธ์"
 if "charge_logs" not in st.session_state:
     st.session_state.charge_logs = []
+if "show_history_panel" not in st.session_state:
+    st.session_state.show_history_panel = False
 
 # --- Sidebar: การตั้งค่ารถยนต์และฐานข้อมูล ---
 st.sidebar.header("ตั้งค่ารถยนต์ EV & ฐานข้อมูล")
@@ -576,7 +574,7 @@ with st.expander("รายละเอียดการตรวจสอบ�
     * **สูตรคำนวณค่าใช้จ่ายสุทธิ:** `{billed_kwh:.2f} kWh × {rate_baht:.2f} บาท/kWh = {total_cost:.2f} บาท`
     """)
 
-# --- บันทึกประวัติอัตโนมัติในหน้าเว็บเมื่อเปลี่ยนค่า ---
+# --- เก็บประวัติไว้ใน Session และแสดงเฉพาะเมื่อกดปุ่มแสดงประวัติการชาร์จเท่านั้น ---
 current_entry = {
     "เวลาถึงตู้": arrival_dt.strftime("%Y-%m-%d %H:%M"),
     "สถานี": chosen_station["name"],
@@ -594,5 +592,16 @@ if not st.session_state.charge_logs or (
 ):
     st.session_state.charge_logs.append(current_entry)
 
-st.subheader("ประวัติการคำนวณล่าสุดในเซสชันนี้")
-st.dataframe(pd.DataFrame(st.session_state.charge_logs[::-1]), use_container_width=True)
+st.divider()
+btn_label = (
+    "ซ่อนประวัติการชาร์จ"
+    if st.session_state.show_history_panel
+    else f"แสดงประวัติการชาร์จ ({len(st.session_state.charge_logs)} รายการ)"
+)
+if st.button(btn_label):
+    st.session_state.show_history_panel = not st.session_state.show_history_panel
+    st.rerun()
+
+if st.session_state.show_history_panel:
+    st.subheader("ประวัติการคำนวณ/ชาร์จในเซสชันนี้")
+    st.dataframe(pd.DataFrame(st.session_state.charge_logs[::-1]), use_container_width=True)
