@@ -1,785 +1,489 @@
-import html
 import math
-import re
-import urllib.parse
-from datetime import datetime, timezone, timedelta
-import pandas as pd
+import io
+from datetime import datetime, timedelta, time
 import requests
-import folium
+import pandas as pd
 import streamlit as st
-from streamlit_folium import st_folium
 
-try:
-    from streamlit_geolocation import streamlit_geolocation
-    HAS_GEO = True
-except ImportError:
-    HAS_GEO = False
-
-st.set_page_config(page_title="EV Thailand Route & Charger", page_icon="⚡", layout="wide")
-
-LONGDO_KEY = st.secrets.get("LONGDO_API_KEY", "")
-OCM_KEY = st.secrets.get("OCM_API_KEY", "")
-
-if not LONGDO_KEY:
-    st.error("⚠️ กรุณาใส่ LONGDO_API_KEY ใน Streamlit Secrets ก่อนใช้งาน")
-    st.stop()
-
-if "saved_gps" not in st.session_state:
-    st.session_state.saved_gps = None
-
-if "origin_text" not in st.session_state:
-    st.session_state.origin_text = ""
-
-if "dest_text" not in st.session_state:
-    st.session_state.dest_text = ""
-
-if "active_route_text" not in st.session_state:
-    st.session_state.active_route_text = ""
-
-if "active_mode" not in st.session_state:
-    st.session_state.active_mode = "route"
-
-if "reverse_route" not in st.session_state:
-    st.session_state.reverse_route = False
-
-if "last_gps_raw" not in st.session_state:
-    st.session_state.last_gps_raw = None
-
-st.markdown("""
-    <style>
-        div[data-testid="stHorizontalBlock"]:has(.ev-inline-header) {
-            display: flex !important;
-            flex-direction: row !important;
-            flex-wrap: nowrap !important;
-            align-items: center !important;
-            justify-content: flex-start !important;
-            gap: 8px !important;
-        }
-        div[data-testid="stHorizontalBlock"]:has(.ev-inline-header) > div[data-testid="stColumn"] {
-            width: fit-content !important;
-            flex: 0 0 auto !important;
-            min-width: 0 !important;
-        }
-        div[data-testid="stHorizontalBlock"]:has(.ev-inline-header) iframe {
-            width: 42px !important;
-            height: 42px !important;
-            display: block !important;
-        }
-    </style>
-""", unsafe_allow_html=True)
-
-h_col1, h_col2, h_col3 = st.columns([1, 1, 1.5])
-with h_col1:
-    st.markdown('<h3 class="ev-inline-header" style="margin:0; padding:0; font-size: 1.25rem; white-space:nowrap;">⚡ EV Thailand Route & Charger</h3>', unsafe_allow_html=True)
-with h_col2:
-    loc = streamlit_geolocation() if HAS_GEO else None
-
-if loc and loc.get("latitude") is not None and loc.get("longitude") is not None:
-    new_gps = (round(float(loc["latitude"]), 6), round(float(loc["longitude"]), 6))
-    st.session_state.saved_gps = new_gps
-    if st.session_state.last_gps_raw != new_gps:
-        st.session_state.last_gps_raw = new_gps
-        st.session_state.active_mode = "route" if st.session_state.active_route_text else "gps"
-
-user_gps = st.session_state.saved_gps
-
-with h_col3:
-    if user_gps:
-        st.caption(f"🟢 พิกัด GPS ล่าสุด: {user_gps[0]:.5f}, {user_gps[1]:.5f}")
-    else:
-        st.caption("⚪ ยังไม่ได้กดรับพิกัด GPS")
-
-def haversine_km(lat1, lon1, lat2, lon2):
-    r = 6371.0
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp = math.radians(lat2 - lat1)
-    dl = math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * r * math.asin(math.sqrt(a))
-
-def resolve_gmaps_short_url(url):
-    session = requests.Session()
-    headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "th-TH,th;q=0.9,en-US;q=0.8,en;q=0.7",
-    }
-    clean_url = url.split("?")[0] if "maps.app.goo.gl" in url else url
-    candidates = [clean_url, url] if clean_url != url else [url]
-
-    for target in candidates:
-        try:
-            resp = session.get(target, headers=headers, allow_redirects=True, timeout=12)
-            final_url = resp.url
-            text = resp.text or ""
-            if "google." in final_url and ("/dir/" in final_url or "/place/" in final_url or "!1d" in final_url or "!3d" in final_url or "@" in final_url):
-                return final_url, text
-
-            for pat in [
-                r'https://www\.google\.[^/]+/maps/[^"\'<>\s]+',
-                r'https://maps\.google\.[^/]+/[^"\'<>\s]+',
-                r'window\.location(?:\.href)?\s*=\s*["\'](https?://[^"\']+)["\']',
-                r'content="\d+;\s*url=([^"]+)"',
-                r'<meta[^>]+property="og:url"[^>]+content="([^"]+)"',
-            ]:
-                m = re.search(pat, text, re.IGNORECASE)
-                if m:
-                    found = html.unescape(m.group(1) if m.lastindex else m.group(0))
-                    if "google." in found and "goo.gl" not in found:
-                        return found, text
-            if text:
-                return final_url, text
-        except Exception:
-            pass
-    return url, ""
-
-def extract_from_gmaps_link(url):
-    url = url.strip()
-    html_body = ""
-    if "goo.gl" in url or "g.co" in url:
-        url, html_body = resolve_gmaps_short_url(url)
-
-    items = []
-    for source_str in [url, html_body]:
-        if not source_str:
-            continue
-        for lng, lat in re.findall(r'!1d(-?\d+\.\d+)!2d(-?\d+\.\d+)', source_str):
-            pt = f"{lat}, {lng}"
-            if pt not in items:
-                items.append(pt)
-        if items:
-            break
-
-    if not items:
-        for source_str in [url, html_body]:
-            if not source_str:
-                continue
-            for lat, lng in re.findall(r'!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)', source_str):
-                pt = f"{lat}, {lng}"
-                if pt not in items:
-                    items.append(pt)
-            if items:
-                break
-
-    if "/dir/" in url:
-        dir_part = url.split("/dir/")[1].split("/@")[0].split("/data=")[0].split("?")[0]
-        dir_items = []
-        for part in dir_part.split("/"):
-            decoded = urllib.parse.unquote(part).replace("+", " ").strip()
-            if len(decoded) > 1 and not decoded.startswith("@"):
-                dir_items.append(decoded)
-        if len(dir_items) >= 2 and len(items) < 2:
-            items = dir_items
-
-    if len(items) < 2:
-        place_names = []
-        if "/place/" in url:
-            p_part = url.split("/place/")[1].split("/")[0].split("?")[0]
-            decoded_p = urllib.parse.unquote(p_part).replace("+", " ").strip()
-            if len(decoded_p) > 1:
-                place_names.append(decoded_p)
-
-        parsed_q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-        for q_key in ["q", "query", "destination", "daddr"]:
-            if q_key in parsed_q and parsed_q[q_key][0].strip():
-                place_names.append(parsed_q[q_key][0].strip())
-
-        for lat, lng in re.findall(r'@(-?\d+\.\d+),(-?\d+\.\d+)', url):
-            pt = f"{lat}, {lng}"
-            if pt not in items:
-                items.append(pt)
-
-        if not items and html_body:
-            for lat, lng in re.findall(r'll=(-?\d+\.\d+),(-?\d+\.\d+)', html_body):
-                pt = f"{lat}, {lng}"
-                if pt not in items:
-                    items.append(pt)
-                    break
-
-        if not items and html_body:
-            og_title = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', html_body, re.IGNORECASE)
-            if og_title:
-                title_txt = html.unescape(og_title.group(1)).replace(" - Google Maps", "").replace(" · Google Maps", "").strip()
-                if title_txt and title_txt.lower() != "google maps":
-                    place_names.append(title_txt)
-
-        if not items and place_names:
-            items.extend(place_names)
-
-    return items
-
-def parse_user_input(raw_text):
-    raw_text = raw_text.strip()
-    url_match = re.search(r'https?://[^\s]+', raw_text)
-    if url_match and ("google." in url_match.group(0) or "goo.gl" in url_match.group(0) or "g.co" in url_match.group(0)):
-        extracted = extract_from_gmaps_link(url_match.group(0))
-        other_lines = [
-            re.sub(r'[\ue000-\uf8ff]', '', line).strip()
-            for line in raw_text.splitlines()
-            if url_match.group(0) not in line and len(re.sub(r'[\ue000-\uf8ff]', '', line).strip()) > 1
-        ]
-        if other_lines and len(extracted) == 1:
-            return [other_lines[0], extracted[0]]
-        return extracted
-    return [re.sub(r'[\ue000-\uf8ff]', '', line).strip() for line in raw_text.splitlines() if len(re.sub(r'[\ue000-\uf8ff]', '', line).strip()) > 2]
-
-@st.cache_data(ttl=86400)
-def search_longdo_place(text, api_key):
-    coord_match = re.search(r'(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)', text)
-    if coord_match:
-        return (float(coord_match.group(1)), float(coord_match.group(2))), f"พิกัด ({coord_match.group(1)}, {coord_match.group(2)})"
-
-    cleaned = re.sub(r'[A-Z0-9]{4}\+[A-Z0-9]{2,3}|\b\d{5}\b', '', text).strip()
-    words = cleaned.split()
-    short_name = " ".join(words[:3]) if len(words) > 3 else cleaned
-    search_url = "https://" + "search.longdo" + ".com/mapsearch/json/search"
-
-    for q in dict.fromkeys([cleaned, short_name]):
-        try:
-            res = requests.get(search_url, params={"keyword": q, "limit": 1, "key": api_key}, timeout=8).json()
-            if res.get("data"):
-                item = res["data"][0]
-                return (float(item["lat"]), float(item["lon"])), item.get("name", q)
-        except Exception:
-            pass
-    return None, None
-
-@st.cache_data(ttl=3600)
-def get_osrm_route(coords_tuple):
-    osrm_coords = ";".join([f"{lon},{lat}" for lat, lon in coords_tuple])
-    url = "https://" + "router.project-osrm" + f".org/route/v1/driving/{osrm_coords}?overview=full&geometries=geojson"
-    res = requests.get(url, timeout=15).json()
-    if res.get("routes"):
-        r = res["routes"][0]
-        return [(c[1], c[0]) for c in r["geometry"]["coordinates"]], r["distance"] / 1000.0, r["duration"]
-    return [], 0, 0
-
-def infer_connector_info(title, ocm_specs):
-    if ocm_specs:
-        if any(k in ocm_specs.lower() for k in ["ccs", "chademo", "dc"]) and "fast charge" not in ocm_specs.lower():
-            return ocm_specs.replace("⚡ ", "⚡ DC Fast Charge: ")
-        return ocm_specs
-
-    t = title.lower()
-    if any(k in t for k in ["elex", "egat"]):
-        return "⚡ DC Fast Charge: CCS2 (120-180 kW)"
-    if any(k in t for k in ["pluz", "ptt", "ปตท"]):
-        return "⚡ DC Fast Charge: CCS2 / AC Type 2 (40-180 kW)"
-    if any(k in t for k in ["volta", "pea", "บางจาก"]):
-        return "⚡ DC Fast Charge: CCS2 / CHAdeMO / Type 2 (50 kW)"
-    if any(k in t for k in ["igreen", "บ้านชาร์จ"]):
-        return "⚡ DC Fast Charge: CCS2 (60-120 kW)"
-    if any(k in t for k in ["ea anywhere", "supercharger", "tesla", "byd", "rever", "mg", "gwm", "neta"]):
-        return "⚡ DC Fast Charge: CCS2 / AC Type 2"
-    if any(k in t for k in ["mea", "evolt", "sharge", "on-ion", "โรงแรม", "resort", "hotel", "คอนโด"]):
-        return "🔌 AC Normal Charge: Type 2 (7.4 - 22 kW)"
-    return "🔌 CCS2 Fast Charge / Type 2 (ตรวจสอบกำลังไฟหน้าตู้)"
-
-def get_provider_app_info(station_name):
-    t = station_name.lower()
-    if any(k in t for k in ["volta", "pea", "บางจาก"]):
-        return "PEA VOLTA", "เติมเงินเข้า Wallet ผ่าน QR PromptPay / Mobile Banking"
-    if any(k in t for k in ["pluz", "ptt", "ปตท"]):
-        return "EV Station PluZ", "ตัดบัตรเครดิต/เดบิต, QR PromptPay หรือ Blue+ Wallet (จองคิวได้)"
-    if any(k in t for k in ["elex", "egat"]):
-        return "EleXA / Max Me", "ตัดบัตรเครดิต/เดบิต, QR PromptPay หรือ Max Me Wallet"
-    if any(k in t for k in ["igreen", "บ้านชาร์จ"]):
-        return "iGreen+", "เติมเงินเข้าแอปผ่าน QR PromptPay (Walk-in ได้เลย)"
-    if any(k in t for k in ["ea anywhere", "ea "]):
-        return "EA Anywhere (โลโก้สีเทา) / SHARGE / MEA EV", "เติมเงินเข้าแอปขั้นต่ำ 100 บ. ขึ้นไปเพื่อเริ่มชาร์จ"
-    return "ตรวจสอบป้าย QR Code หน้าตู้ชาร์จ", "สแกน QR หน้าตู้เพื่อเปิดแอปหรือชำระเงิน"
-
-@st.cache_data(ttl=3600)
-def get_ocm_specs(path_tuple, radius_km, ocm_key):
-    specs = []
-    if not ocm_key:
-        return specs
-    ocm_url = "https://" + "api.openchargemap" + ".io/v3/poi/"
-    sample_points = path_tuple if len(path_tuple) == 1 else path_tuple[::max(1, len(path_tuple) // 10)]
-    for lat, lon in sample_points:
-        params = {"output": "json", "countrycode": "TH", "latitude": lat, "longitude": lon, "distance": radius_km, "distanceunit": "KM", "maxresults": 25, "key": ocm_key}
-        try:
-            for item in requests.get(ocm_url, params=params, timeout=8).json():
-                addr = item.get("AddressInfo", {})
-                clat, clng = addr.get("Latitude"), addr.get("Longitude")
-                conns = item.get("Connections", [])
-                if clat and clng and conns:
-                    texts = [f"{c.get('ConnectionType', {}).get('Title', '')} ({c.get('PowerKW')} kW)" if c.get("PowerKW") else c.get("ConnectionType", {}).get('Title', '') for c in conns if c.get("ConnectionType", {}).get("Title")]
-                    if texts:
-                        specs.append((clat, clng, "⚡ " + ", ".join(sorted(set(texts)))))
-        except Exception:
-            pass
-    return specs
-
-@st.cache_data(ttl=3600)
-def search_ev_chargers(path_tuple, radius_km, api_key, ocm_key):
-    search_url = "https://" + "search.longdo" + ".com/mapsearch/json/search"
-    samples = path_tuple if len(path_tuple) == 1 else path_tuple[::max(1, len(path_tuple) // 12)]
-    results, seen_ids = [], set()
-    ocm_specs = get_ocm_specs(path_tuple, radius_km, ocm_key)
-
-    for lat, lon in samples:
-        for kw in ["สถานีชาร์จ", "EV Station", "EleX", "PEA VOLTA", "iGreen", "EA Anywhere"]:
-            try:
-                params = {"keyword": kw, "lat": lat, "lon": lon, "span": f"{radius_km}km", "limit": 15, "key": api_key}
-                for item in requests.get(search_url, params=params, timeout=8).json().get("data", []):
-                    pid = item.get("id") or item.get("name")
-                    if pid and pid not in seen_ids:
-                        seen_ids.add(pid)
-                        clat, clng = float(item["lat"]), float(item["lon"])
-                        title = item.get("name", "สถานีชาร์จ EV")
-                        matched = next((ospec for olat, olng, ospec in ocm_specs if abs(clat - olat) < 0.003 and abs(clng - olng) < 0.003), "")
-                        app_name, _ = get_provider_app_info(title)
-                        results.append({
-                            "title": title,
-                            "lat": clat,
-                            "lng": clng,
-                            "connector": infer_connector_info(title, matched),
-                            "app_name": app_name,
-                            "address": item.get("address", "")
-                        })
-            except Exception:
-                pass
-    return results
-
-with st.form("longdo_ev_form"):
-    col_od1, col_od2 = st.columns(2)
-    origin_input = col_od1.text_input(
-        "🟢 ต้นทาง (ชื่อสถานที่ / พิกัด / หรือวางลิงก์เส้นทางเต็ม):",
-        value=st.session_state.origin_text,
-        placeholder="เช่น สุขุมวิท 85, เซ็นทรัลเวิลด์ (ว่างไว้ได้หากกด GPS ด้านบน)"
-    )
-    dest_input = col_od2.text_input(
-        "🔴 ปลายทาง (ชื่อสถานที่ / พิกัด / หรือลิงก์ Google Maps):",
-        value=st.session_state.dest_text,
-        placeholder="เช่น บ้านชาร์จหัวหิน 52, โกลเด้นบีช ประจวบฯ หรือ 12.568, 99.957"
-    )
-    c1, c2, c3, c4 = st.columns(4)
-    battery_kwh = c1.number_input("แบตเตอรี่ (kWh)", value=59.93, step=1.0)
-    start_soc = c2.number_input("แบตเริ่มต้น (%)", min_value=10, max_value=100, value=80, step=5)
-    wh_per_km = c3.number_input("กินไฟ (Wh/กม.)", value=165, step=5)
-    search_radius = c4.selectbox("รัศมีค้นหาจุดชาร์จ (กม.)", [3, 5, 10, 15], index=1)
-    submitted_route = st.form_submit_button("🔍 คำนวณเส้นทางและค้นหาจุดชาร์จ", use_container_width=True)
-
-if submitted_route:
-    o_val = origin_input.strip()
-    d_val = dest_input.strip()
-    st.session_state.origin_text = o_val
-    st.session_state.dest_text = d_val
-
-    if o_val and d_val:
-        st.session_state.active_route_text = f"{o_val}\n{d_val}"
-        st.session_state.active_mode = "route"
-    elif d_val:
-        st.session_state.active_route_text = d_val
-        st.session_state.active_mode = "route"
-    elif o_val:
-        st.session_state.active_route_text = o_val
-        st.session_state.active_mode = "route"
-    else:
-        st.session_state.active_route_text = ""
-        if user_gps:
-            st.session_state.active_mode = "gps"
-
-has_route_input = bool(st.session_state.active_route_text)
-
-ctrl_cols = st.columns(4)
-with ctrl_cols[0]:
-    if st.button("📍 ใช้โหมด GPS รอบตัว", type="primary" if st.session_state.active_mode == "gps" else "secondary", use_container_width=True, disabled=(user_gps is None)):
-        st.session_state.active_mode = "gps"
-        st.rerun()
-with ctrl_cols[1]:
-    if st.button("🛣️ ใช้โหมดเส้นทางที่กรอก", type="primary" if st.session_state.active_mode == "route" and has_route_input else "secondary", use_container_width=True, disabled=(not has_route_input)):
-        st.session_state.active_mode = "route"
-        st.rerun()
-with ctrl_cols[2]:
-    if st.button("🔄 สลับต้นทาง ↔ ปลายทาง", use_container_width=True, disabled=(not has_route_input)):
-        st.session_state.reverse_route = not st.session_state.reverse_route
-        st.session_state.active_mode = "route"
-        st.rerun()
-with ctrl_cols[3]:
-    if st.button("🗑️ ล้างค่า / รีเซ็ต", use_container_width=True):
-        st.session_state.origin_text = ""
-        st.session_state.dest_text = ""
-        st.session_state.active_route_text = ""
-        st.session_state.reverse_route = False
-        if user_gps:
-            st.session_state.active_mode = "gps"
-        st.rerun()
-
-if not has_route_input and not user_gps:
-    st.info("👆 **พิมพ์ต้นทาง–ปลายทางด้านบน** แล้วกดปุ่มคำนวณ หรือ **กดปุ่มไอคอนเป้าเล็ง (GPS)** เพื่อค้นหาสถานีชาร์จรอบตัวทันที")
-    st.stop()
-
-is_gps_only_mode = (st.session_state.active_mode == "gps" and bool(user_gps)) or (not has_route_input and bool(user_gps))
-resolved = []
-path = []
-dist_km, dur_sec = 0.0, 0.0
-
-if is_gps_only_mode:
-    with st.spinner(f"📍 กำลังค้นหาสถานีชาร์จ EV รอบตำแหน่ง GPS ของคุณ (รัศมี {search_radius} กม.)..."):
-        chargers = search_ev_chargers((user_gps,), search_radius, LONGDO_KEY, OCM_KEY)
-        for c in chargers:
-            c["dist_from_gps"] = haversine_km(user_gps[0], user_gps[1], c["lat"], c["lng"])
-        chargers = sorted(chargers, key=lambda x: x["dist_from_gps"])
-        remain_pct = float(start_soc)
-
-    st.success(f"📍 **โหมดค้นหารอบ GPS ปัจจุบัน ({user_gps[0]:.5f}, {user_gps[1]:.5f}):** พบสถานีชาร์จ **{len(chargers)} แห่ง** ในรัศมี {search_radius} กม.")
-    m = folium.Map(location=user_gps, zoom_start=13)
-    folium.Marker(location=user_gps, tooltip="📍 ตำแหน่งปัจจุบันของคุณ", icon=folium.Icon(color="green", icon="user")).add_to(m)
-    folium.Circle(location=user_gps, radius=search_radius * 1000, color="#10b981", weight=1, fill=True, fill_opacity=0.08).add_to(m)
-
-else:
-    stops_list = []
-    for raw_line in st.session_state.active_route_text.splitlines():
-        raw_line = raw_line.strip()
-        if not raw_line:
-            continue
-        parsed_line = parse_user_input(raw_line)
-        if parsed_line:
-            stops_list.extend(parsed_line)
-
-    if len(stops_list) == 1:
-        if user_gps:
-            stops_list = [f"{user_gps[0]}, {user_gps[1]}", stops_list[0]]
-            st.caption("🧭 ระบบใช้ **ตำแหน่ง GPS ปัจจุบันของคุณ** เป็นต้นทางให้อัตโนมัติ")
-        else:
-            st.warning("⚠️ กรุณากรอกช่อง **ต้นทาง** ด้านบน หรือกดปุ่ม **เป้าเล็ง GPS** ข้างหัวข้อเพื่อใช้ตำแหน่งปัจจุบันเป็นต้นทาง")
-            st.stop()
-    elif len(stops_list) < 1:
-        st.warning("⚠️ ไม่พบชื่อสถานที่หรือพิกัดที่ค้นหาได้ กรุณาพิมพ์ชื่อสถานที่ (เช่น `สุขุมวิท 85`, `หัวหิน`) หรือวางตัวเลขพิกัด (เช่น `12.568, 99.957`)")
-        st.stop()
-
-    if st.session_state.reverse_route:
-        stops_list = list(reversed(stops_list))
-
-    with st.spinner("กำลังแกะเส้นทาง ค้นหาสถานีชาร์จ และตรวจสอบประเภทหัวชาร์จ..."):
-        resolved = [(i, txt, pt, m) for i, txt in enumerate(stops_list, 1) for pt, m in [search_longdo_place(txt, LONGDO_KEY)] if pt]
-        if len(resolved) < 2:
-            st.error("❌ ค้นหาพิกัดได้ไม่ครบ 2 จุด กรุณาตรวจสอบชื่อสถานที่หรือพิกัดที่กรอก")
-            st.stop()
-
-        path, dist_km, dur_sec = get_osrm_route(tuple(x[2] for x in resolved))
-        if not path:
-            st.error("❌ ไม่สามารถคำนวณเส้นทางได้")
-            st.stop()
-
-        chargers = search_ev_chargers(tuple(path), search_radius, LONGDO_KEY, OCM_KEY)
-        if user_gps:
-            for c in chargers:
-                c["dist_from_gps"] = haversine_km(user_gps[0], user_gps[1], c["lat"], c["lng"])
-            chargers = sorted(chargers, key=lambda x: x["dist_from_gps"])
-
-    dir_badge = "🔙 **โหมดเส้นทางขากลับ:**" if st.session_state.reverse_route else "🔜 **โหมดเส้นทางขาไป:**"
-    st.info(f"{dir_badge} {resolved[0][3]} ➡️ {resolved[-1][3]}")
-
-    used_kwh = (dist_km * wh_per_km) / 1000.0
-    remain_pct = max(0.0, start_soc - (used_kwh / battery_kwh) * 100.0)
-    hrs, mins = int(dur_sec // 3600), int((dur_sec % 3600) // 60)
-
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("ระยะทางรวม", f"{dist_km:.1f} กม.")
-    m2.metric("เวลาเดินทาง", f"{hrs} ชม. {mins} นาที" if hrs > 0 else f"{mins} นาที")
-    m3.metric("แบตคงเหลือ", f"{remain_pct:.0f}%", f"-{used_kwh:.1f} kWh")
-    m4.metric("จุดชาร์จที่พบ", f"{len(chargers)} แห่ง")
-
-    m = folium.Map(location=path[len(path)//2], zoom_start=10)
-    folium.PolyLine(path, color="#7c3aed" if st.session_state.reverse_route else "#2563eb", weight=5, opacity=0.85).add_to(m)
-
-    if user_gps:
-        folium.Marker(location=user_gps, tooltip="📍 ตำแหน่งปัจจุบันของคุณ", icon=folium.Icon(color="green", icon="user")).add_to(m)
-
-    for idx, name, pt, matched in resolved:
-        color = "blue" if idx == 1 else ("red" if idx == len(resolved) else "cadetblue")
-        folium.Marker(location=pt, popup=f"จุดที่ {idx}: {matched}", tooltip=f"จุดที่ {idx}: {matched}", icon=folium.Icon(color=color)).add_to(m)
-
-rows = []
-nav_prefix = "https://" + "www.google" + ".com/maps/dir/?api=1&destination="
-
-for c in chargers:
-    lat, lng, title, conn_info, app_name = c["lat"], c["lng"], c["title"], c["connector"], c["app_name"]
-    nav_url = f"{nav_prefix}{lat},{lng}"
-    is_dc = "Fast Charge" in conn_info or "CCS" in conn_info
-    dist_txt = f" (~{c['dist_from_gps']:.1f} กม.)" if "dist_from_gps" in c else ""
-    folium.CircleMarker(
-        location=(lat, lng),
-        radius=9,
-        color="#ffffff",
-        weight=2,
-        fill=True,
-        fill_color="#10b981" if is_dc else "#f59e0b",
-        fill_opacity=0.95,
-        popup=f"{title}{dist_txt} | แอป: {app_name} | {conn_info}",
-        tooltip=f"{title}{dist_txt} (📱 {app_name})"
-    ).add_to(m)
-
-    row_item = {"สถานีชาร์จ": title}
-    if "dist_from_gps" in c:
-        row_item["ระยะห่าง (กม.)"] = f"{c['dist_from_gps']:.1f}"
-    row_item["แอปสั่งชาร์จ / จ่ายเงิน"] = app_name
-    row_item["ประเภทหัวชาร์จ / กำลังไฟ"] = conn_info
-    row_item["ที่อยู่"] = c["address"]
-    row_item["นำทาง"] = nav_url
-    rows.append(row_item)
-
-st_folium(m, use_container_width=True, height=480)
-
-if rows:
-    st.subheader("⚡ รายชื่อสถานีชาร์จ ประเภทหัวชาร์จ และแอปที่ใช้จ่ายเงิน" + (" (เรียงจากใกล้คุณที่สุด)" if user_gps else ""))
-    conn_filter = st.radio("กรองตามประเภทหัวชาร์จ:", ["ทั้งหมด", "⚡ DC Fast Charge (CCS2)", "🔌 AC Normal Charge (Type 2)"], horizontal=True)
-    if conn_filter == "⚡ DC Fast Charge (CCS2)":
-        filtered_chargers = [c for c in chargers if "Fast Charge" in c["connector"] or "CCS" in c["connector"]]
-        filtered_rows = [r for r in rows if "Fast Charge" in r["ประเภทหัวชาร์จ / กำลังไฟ"] or "CCS" in r["ประเภทหัวชาร์จ / กำลังไฟ"]]
-    elif conn_filter == "🔌 AC Normal Charge (Type 2)":
-        filtered_chargers = [c for c in chargers if "AC Normal Charge" in c["connector"]]
-        filtered_rows = [r for r in rows if "AC Normal Charge" in r["ประเภทหัวชาร์จ / กำลังไฟ"]]
-    else:
-        filtered_chargers = chargers
-        filtered_rows = rows
-
-    if filtered_rows:
-        st.dataframe(filtered_rows, column_config={"นำทาง": st.column_config.LinkColumn("นำทาง", display_text="เปิด Google Maps")}, use_container_width=True, hide_index=True)
-    else:
-        st.warning("ไม่พบสถานีชาร์จตามประเภทหัวชาร์จที่เลือกในรัศมีนี้")
-else:
-    filtered_chargers = []
-    if is_gps_only_mode:
-        st.warning(f"⚠️ ไม่พบสถานีชาร์จในรัศมี {search_radius} กม. รอบจุดนี้ ลองเปลี่ยนตัวเลือก **รัศมีค้นหาจุดชาร์จ** เป็น 10 หรือ 15 กม. แล้วกดค้นหาอีกครั้ง")
-
-center_lat, center_lng = user_gps if is_gps_only_mode else path[len(path)//2]
-gmaps_live = "https://" + "www.google" + f".com/maps/search/EV+charging+station/@{center_lat},{center_lng},13z"
-st.link_button("🔎 เช็กจุดชาร์จทั้งหมดในพื้นที่นี้บน Google Maps (อัปเดตเรียลไทม์)", gmaps_live, use_container_width=True)
-
-st.divider()
-st.subheader("🔋 เลือกสถานีชาร์จ & คำนวณเส้นทางจากจุดปัจจุบัน/ค่าไฟ")
-
-station_names = ["กำหนดค่าตู้ชาร์จเอง"] + [
-    f"{c['title']} ({c['dist_from_gps']:.1f} กม.)" if "dist_from_gps" in c else c["title"]
-    for c in filtered_chargers
-]
-selected_label = st.selectbox("📍 เลือกสถานีชาร์จที่จะแวะ:", station_names)
-
-st_data = None
-if selected_label != "กำหนดค่าตู้ชาร์จเอง":
-    idx_sel = station_names.index(selected_label) - 1
-    st_data = filtered_chargers[idx_sel]
-
-selected_station = st_data["title"] if st_data else "กำหนดค่าตู้ชาร์จเอง"
-est_soc_at_station = max(1, int(round(remain_pct)))
-travel_sec_to_station = dur_sec
-selected_nav_url = ""
-
-if st_data:
-    selected_nav_url = f"{nav_prefix}{st_data['lat']},{st_data['lng']}"
-    if user_gps:
-        sub_path, sub_dist, sub_dur = get_osrm_route((user_gps, (st_data["lat"], st_data["lng"])))
-        if sub_path:
-            travel_sec_to_station = sub_dur
-            sub_used_kwh = (sub_dist * wh_per_km) / 1000.0
-            sub_used_pct = (sub_used_kwh / battery_kwh) * 100.0
-            est_soc_at_station = max(1, int(round(start_soc - sub_used_pct)))
-            sub_mins = int(round(sub_dur / 60))
-            st.success(f"🧭 **จากตำแหน่ง GPS ปัจจุบัน → {selected_station}:** ระยะทาง **{sub_dist:.1f} กม.** (~{sub_mins} นาที) | ใช้ไฟ ~{sub_used_kwh:.1f} kWh")
-
-            m_sub = folium.Map(location=sub_path[len(sub_path)//2], zoom_start=12)
-            folium.PolyLine(sub_path, color="#f97316", weight=6, opacity=0.9).add_to(m_sub)
-            folium.Marker(location=user_gps, tooltip="📍 ตำแหน่งปัจจุบันของคุณ", icon=folium.Icon(color="green", icon="user")).add_to(m_sub)
-            folium.Marker(location=(st_data["lat"], st_data["lng"]), tooltip=f"⚡ {selected_station}", icon=folium.Icon(color="red", icon="flash")).add_to(m_sub)
-            st_folium(m_sub, use_container_width=True, height=350, key="sub_route_map")
-    else:
-        st.warning("💡 กดปุ่มไอคอนเป้าเล็ง (GPS) ข้างหัวข้อด้านบน หากต้องการให้คำนวณระยะทางและวาดเส้นทางจากตำแหน่งปัจจุบันของคุณไปยังสถานีนี้")
-
-tz_bkk = timezone(timedelta(hours=7))
-arrival_dt = datetime.now(tz_bkk) + timedelta(seconds=travel_sec_to_station)
-thai_days = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"]
-day_name = thai_days[arrival_dt.weekday()]
-is_weekend = arrival_dt.weekday() >= 5
-is_off_peak = (arrival_dt.hour >= 22 or arrival_dt.hour < 9) or is_weekend
-
-if is_weekend:
-    tou_reason = f"วัน{day_name} (วันหยุดเสาร์-อาทิตย์ ทั้งวัน)"
-elif arrival_dt.hour >= 22 or arrival_dt.hour < 9:
-    tou_reason = f"วัน{day_name} เวลา {arrival_dt.strftime('%H:%M')} น. (ช่วง 22:00 - 09:00 น.)"
-else:
-    tou_reason = f"วัน{day_name} เวลา {arrival_dt.strftime('%H:%M')} น. (ช่วง 09:00 - 22:00 น. วันธรรมดา)"
-
-period_label = "🌙 Off-Peak (อัตราประหยัด)" if is_off_peak else "☀️ On-Peak (อัตราปกติ)"
-
-default_kw = 85.0
-station_conn_display = "🔌 กำหนดค่าหัวชาร์จและกำลังไฟด้วยตนเอง"
-t_low = selected_station.lower()
-provider_app_name, provider_pay_method = get_provider_app_info(selected_station)
-
-if st_data:
-    station_conn_display = st_data["connector"]
-    kw_match = re.search(r'(\d+(?:\.\d+)?)\s*kW', station_conn_display, re.IGNORECASE)
-    if kw_match:
-        default_kw = float(kw_match.group(1))
-    elif "AC" in station_conn_display:
-        default_kw = 7.4
-
-if any(k in t_low for k in ["volta", "pea", "บางจาก"]):
-    provider_rule = f"เรตปี 2569 ค่าย PEA VOLTA (50-180 kW) แยกตาม TOU ({'Off-Peak 5.90' if is_off_peak else 'On-Peak 6.90'} บาท/หน่วย)"
-    default_rate = 5.90 if is_off_peak else 6.90
-elif any(k in t_low for k in ["pluz", "ptt", "ปตท"]):
-    provider_rule = f"เรตปี 2569 ค่าย PTT EV Station PluZ (40-180 kW) แยกตาม TOU ({'Off-Peak 6.10' if is_off_peak else 'On-Peak 7.40'} บาท/หน่วย)"
-    default_rate = 6.10 if is_off_peak else 7.40
-elif any(k in t_low for k in ["elex", "egat"]):
-    provider_rule = "เรตปี 2569 ค่าย EleX by EGAT (คิดเรตคงที่มาตรฐานทุกช่วงเวลา 7.50 บาท/หน่วย)"
-    default_rate = 7.50
-elif any(k in t_low for k in ["igreen", "บ้านชาร์จ"]):
-    provider_rule = f"เรตปี 2569 เครือข่าย iGreen+ (DC Fast Charge) แยกตาม TOU ({'Off-Peak 5.90' if is_off_peak else 'On-Peak 7.50'} บาท/หน่วย)"
-    default_rate = 5.90 if is_off_peak else 7.50
-elif any(k in t_low for k in ["ea anywhere", "ea "]):
-    provider_rule = "เรตปี 2569 ค่าย EA Anywhere (DC Fast Charge เริ่มต้น 7.50 บาท/หน่วย)"
-    default_rate = 7.50
-else:
-    provider_rule = f"สูตรมาตรฐาน TOU ทั่วไป ({'Off-Peak 5.90' if is_off_peak else 'On-Peak 7.50'} บาท/หน่วย)"
-    default_rate = 5.90 if is_off_peak else 7.50
-
-st.info(
-    f"**ข้อมูลหัวชาร์จ:** {station_conn_display}\n\n"
-    f"📱 **โปรแกรม/แอปที่ใช้สั่งชาร์จและจ่ายเงิน:** **{provider_app_name}** ({provider_pay_method})\n\n"
-    f"🤖 **ระบบเลือกสูตรคำนวณอัตโนมัติ (อัปเดตเรตปี 2569):**\n"
-    f"- **เวลาคาดว่าจะถึงจุดชาร์จ:** {tou_reason} → จัดอยู่ในช่วง **{period_label}**\n"
-    f"- **เกณฑ์ที่ใช้คำนวณ:** {provider_rule}"
+# ==========================================
+# 1. PAGE CONFIG & INITIAL SESSION STATE
+# ==========================================
+st.set_page_config(
+    page_title="EV Route & Charging Planner Thailand",
+    page_icon="⚡",
+    layout="wide",
 )
 
-cc1, cc2, cc3, cc4 = st.columns(4)
-current_soc_input = cc1.number_input("แบตคงเหลือ ณ จุดชาร์จ (%)", min_value=1, max_value=99, value=est_soc_at_station, step=1)
-target_soc = cc2.number_input("ชาร์จกลับไปที่ (%)", min_value=20, max_value=100, value=80, step=5)
-charger_kw = cc3.number_input("กำลังไฟตู้ชาร์จ (kW)", min_value=3.0, max_value=360.0, value=float(default_kw), step=5.0)
-rate_thb = cc4.number_input("ค่าไฟที่ใช้คำนวณ (บาท/หน่วย)", min_value=1.0, max_value=15.0, value=float(default_rate), step=0.1)
+if "expense_log" not in st.session_state:
+    st.session_state.expense_log = []
 
-include_loss = st.checkbox("รวมค่าความสูญเสียพลังงานหน้าตู้ (+5%)", value=True)
+if "origin_text" not in st.session_state:
+    st.session_state.origin_text = "Sukhumvit 85, Bangkok"
 
-need_pct = max(0.0, target_soc - current_soc_input)
-net_kwh = (need_pct / 100.0) * battery_kwh
-billed_kwh = net_kwh * 1.05 if include_loss else net_kwh
+if "dest_text" not in st.session_state:
+    st.session_state.dest_text = "Mueang Prachuap Khiri Khan"
 
-actual_kw = min(charger_kw, 85.0) if charger_kw >= 25 else min(charger_kw, 7.4)
-charge_hours = billed_kwh / (actual_kw * 0.92) if actual_kw > 0 else 0
-charge_mins = int(round(charge_hours * 60))
-est_cost = billed_kwh * rate_thb
+# ==========================================
+# 2. PROVIDER TARIFFS & RULES (THAILAND)
+# ==========================================
+PROVIDERS = {
+    "PEA VOLTA": {
+        "on_peak": 7.90,
+        "off_peak": 4.50,
+        "app_name": "PEA VOLTA",
+        "peak_rule": "จันทร์–ศุกร์ 09:00–22:00 (On-Peak) / นอกเวลาและเสาร์–อาทิตย์ (Off-Peak)",
+        "has_tou": True,
+    },
+    "PTT EV Station PluZ": {
+        "on_peak": 7.70,
+        "off_peak": 6.00,
+        "app_name": "EV Station PluZ",
+        "peak_rule": "จันทร์–ศุกร์ 09:00–22:00 (On-Peak) / นอกเวลาและเสาร์–อาทิตย์ (Off-Peak)",
+        "has_tou": True,
+    },
+    "EleX by EGAT": {
+        "on_peak": 7.50,
+        "off_peak": 7.50,
+        "app_name": "EleXA",
+        "peak_rule": "อัตราเดียวตลอด 24 ชั่วโมง (Flat Rate DC)",
+        "has_tou": False,
+    },
+    "iGreen+ (เช่น บ้านชาร์จหัวหิน 52)": {
+        "on_peak": 7.50,
+        "off_peak": 5.50,
+        "app_name": "iGreen+",
+        "peak_rule": "จันทร์–ศุกร์ 09:00–22:00 (On-Peak) / นอกเวลาและเสาร์–อาทิตย์ (Off-Peak)",
+        "has_tou": True,
+    },
+    "EA Anywhere": {
+        "on_peak": 7.70,
+        "off_peak": 6.20,
+        "app_name": "EA Anywhere",
+        "peak_rule": "จันทร์–ศุกร์ 09:00–22:00 (On-Peak) / นอกเวลาและเสาร์–อาทิตย์ (Off-Peak)",
+        "has_tou": True,
+    },
+}
 
-loss_formula_txt = " × 1.05 (รวม Loss 5%)" if include_loss else ""
-st.caption(f"📐 **สูตรคำนวณ:** `[({target_soc}% - {current_soc_input}%) × {battery_kwh} kWh{loss_formula_txt}] × {rate_thb:.2f} บาท/หน่วย`")
+DEFAULT_STATIONS = [
+    {"name": "บ้านชาร์จรถไฟฟ้าหัวหิน 52 (iGreen+)", "provider": "iGreen+ (เช่น บ้านชาร์จหัวหิน 52)", "lat": 12.5762, "lon": 99.9565, "kw": 120},
+    {"name": "PEA VOLTA บางจาก พระราม 2 กม.12", "provider": "PEA VOLTA", "lat": 13.6534, "lon": 100.4215, "kw": 50},
+    {"name": "PTT EV Station PluZ คลองโคน", "provider": "PTT EV Station PluZ", "lat": 13.3328, "lon": 99.9721, "kw": 120},
+    {"name": "PTT EV Station PluZ ชะอำ", "provider": "PTT EV Station PluZ", "lat": 12.7985, "lon": 99.9632, "kw": 120},
+    {"name": "EleX by EGAT ปราณบุรี", "provider": "EleX by EGAT", "lat": 12.3851, "lon": 99.9142, "kw": 125},
+    {"name": "PEA VOLTA กุยบุรี", "provider": "PEA VOLTA", "lat": 12.0672, "lon": 99.8541, "kw": 50},
+    {"name": "PTT EV Station PluZ เมืองประจวบคีรีขันธ์", "provider": "PTT EV Station PluZ", "lat": 11.8124, "lon": 99.7958, "kw": 120},
+    {"name": "PEA VOLTA บางสะพาน", "provider": "PEA VOLTA", "lat": 11.2125, "lon": 99.5112, "kw": 50},
+]
 
-r1, r2, r3 = st.columns(3)
-r1.metric("พลังงานที่ตัดมิเตอร์ตู้ชาร์จ", f"{billed_kwh:.1f} kWh", f"+{need_pct:.0f}% (เข้าแบต {net_kwh:.1f} kWh)")
-r2.metric("เวลาชาร์จโดยประมาณ", f"{charge_mins // 60} ชม. {charge_mins % 60} นาที" if charge_mins >= 60 else f"{charge_mins} นาที", f"รถรับไฟเฉลี่ย ~{actual_kw:.0f} kW")
-r3.metric("ประมาณการค่าไฟสุทธิ", f"{est_cost:,.0f} บาท", f"เรต {rate_thb:.2f} บ./kWh")
+# ==========================================
+# 3. HELPER FUNCTIONS (GEO, ROUTING, TARIFF)
+# ==========================================
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
-if selected_nav_url:
-    st.link_button(f"🚗 กดนำทางไปยัง {selected_station} ใน Google Maps", selected_nav_url, use_container_width=True)
+@st.cache_data(ttl=3600, show_spinner=False)
+def geocode_place(query: str, longdo_key: str = ""):
+    if not query.strip():
+        return None
+    if longdo_key.strip():
+        try:
+            url = "https://search.longdo.com/mapsearch/json/search"
+            resp = requests.get(url, params={"keyword": query, "limit": 1, "key": longdo_key.strip()}, timeout=8)
+            data = resp.json().get("data", [])
+            if data:
+                return {"lat": float(data[0]["lat"]), "lon": float(data[0]["lon"]), "name": data[0].get("name", query)}
+        except Exception:
+            pass
 
-st.divider()
-st.subheader("🖥️ หน้าจอจำลองตู้ชาร์จ EV & สรุปค่าใช้จ่าย")
+    try:
+        url = "https://nominatim.openstreetmap.org/search"
+        headers = {"User-Agent": "EVRoutePlannerThailand/1.0"}
+        resp = requests.get(url, params={"q": query, "format": "json", "limit": 1, "countrycodes": "th"}, headers=headers, timeout=8)
+        data = resp.json()
+        if data:
+            return {"lat": float(data[0]["lat"]), "lon": float(data[0]["lon"]), "name": data[0].get("display_name", query)}
+    except Exception:
+        pass
+    return None
 
-st.markdown(f"""
-<div style="background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); color: #f8fafc; padding: 20px; border-radius: 16px; border: 2px solid #38bdf8; box-shadow: 0 4px 15px rgba(0,0,0,0.2);">
-    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid #334155; padding-bottom: 10px; margin-bottom: 15px;">
-        <div>
-            <div style="font-weight: bold; color: #38bdf8; font-size: 1.1rem;">⚡ {selected_station}</div>
-            <div style="color: #94a3b8; font-size: 0.85rem;">📱 แอปที่ใช้จ่ายเงิน: <b style="color: #e2e8f0;">{provider_app_name}</b></div>
-        </div>
-        <span style="background: #0284c7; padding: 4px 12px; border-radius: 20px; font-size: 0.85rem;">{period_label}</span>
-    </div>
-    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; text-align: center;">
-        <div style="background: #1e293b; padding: 12px; border-radius: 10px; border: 1px solid #334155;">
-            <div style="color: #94a3b8; font-size: 0.85rem;">แบตเตอรี่ (SOC)</div>
-            <div style="font-size: 1.4rem; font-weight: bold; color: #4ade80;">{current_soc_input}% → {target_soc}%</div>
-            <div style="color: #cbd5e1; font-size: 0.8rem;">+{need_pct:.0f}% ({net_kwh:.1f} kWh)</div>
-        </div>
-        <div style="background: #1e293b; padding: 12px; border-radius: 10px; border: 1px solid #334155;">
-            <div style="color: #94a3b8; font-size: 0.85rem;">หน่วยตัดมิเตอร์ / กำลังไฟ</div>
-            <div style="font-size: 1.4rem; font-weight: bold; color: #38bdf8;">{billed_kwh:.1f} kWh</div>
-            <div style="color: #cbd5e1; font-size: 0.8rem;">เฉลี่ย ~{actual_kw:.0f} kW (~{charge_mins} นาที)</div>
-        </div>
-        <div style="background: #1e293b; padding: 12px; border-radius: 10px; border: 1px solid #334155;">
-            <div style="color: #94a3b8; font-size: 0.85rem;">ยอดชำระสุทธิ</div>
-            <div style="font-size: 1.5rem; font-weight: bold; color: #facc15;">฿ {est_cost:,.2f}</div>
-            <div style="color: #cbd5e1; font-size: 0.8rem;">เรต {rate_thb:.2f} บ./หน่วย</div>
-        </div>
-    </div>
-</div>
-""", unsafe_allow_html=True)
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_osrm_route(lat1: float, lon1: float, lat2: float, lon2: float):
+    try:
+        url = f"https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}"
+        resp = requests.get(url, params={"overview": "full", "geometries": "geojson"}, timeout=10)
+        data = resp.json()
+        if data.get("code") == "Ok" and data.get("routes"):
+            route = data["routes"][0]
+            dist_km = route["distance"] / 1000.0
+            dur_min = route["duration"] / 60.0
+            coords = [(pt[1], pt[0]) for pt in route["geometry"]["coordinates"]]
+            return {"distance_km": dist_km, "duration_min": dur_min, "coords": coords}
+    except Exception:
+        pass
+    straight_km = haversine_km(lat1, lon1, lat2, lon2)
+    est_km = straight_km * 1.25
+    est_min = (est_km / 75.0) * 60.0
+    return {"distance_km": est_km, "duration_min": est_min, "coords": [(lat1, lon1), (lat2, lon2)]}
 
-st.write("")
+def detect_provider(station_name: str) -> str:
+    lower = station_name.lower()
+    if "pea" in lower or "volta" in lower:
+        return "PEA VOLTA"
+    if "ptt" in lower or "pluz" in lower:
+        return "PTT EV Station PluZ"
+    if "egat" in lower or "elex" in lower:
+        return "EleX by EGAT"
+    if "igreen" in lower or "หัวหิน 52" in lower:
+        return "iGreen+ (เช่น บ้านชาร์จหัวหิน 52)"
+    if "ea" in lower or "anywhere" in lower:
+        return "EA Anywhere"
+    return "PEA VOLTA"
 
-with st.expander("📊 เปรียบเทียบค่าไฟ & แอปที่ใช้จ่ายเงินของทั้ง 5 ค่าย (เทียบที่ " + f"{billed_kwh:.1f} kWh)"):
-    tariffs = [
-        {"ค่ายผู้ให้บริการ": "PEA VOLTA (50-180 kW)", "แอปพลิเคชัน": "PEA VOLTA", "เรต On-Peak": 6.90, "เรต Off-Peak": 5.90},
-        {"ค่ายผู้ให้บริการ": "PTT EV Station PluZ (40-180 kW)", "แอปพลิเคชัน": "EV Station PluZ", "เรต On-Peak": 7.40, "เรต Off-Peak": 6.10},
-        {"ค่ายผู้ให้บริการ": "EleX by EGAT", "แอปพลิเคชัน": "EleXA / Max Me", "เรต On-Peak": 7.50, "เรต Off-Peak": 7.50},
-        {"ค่ายผู้ให้บริการ": "iGreen+ (DC Fast)", "แอปพลิเคชัน": "iGreen+", "เรต On-Peak": 7.50, "เรต Off-Peak": 5.90},
-        {"ค่ายผู้ให้บริการ": "EA Anywhere (DC)", "แอปพลิเคชัน": "EA Anywhere / SHARGE", "เรต On-Peak": 7.50, "เรต Off-Peak": 7.50},
-    ]
-    comp_rows = []
-    for t in tariffs:
-        active_r = t["เรต Off-Peak"] if is_off_peak else t["เรต On-Peak"]
-        comp_rows.append({
-            "ค่ายผู้ให้บริการ": t["ค่ายผู้ให้บริการ"],
-            "แอปสั่งชาร์จ / จ่ายเงิน": t["แอปพลิเคชัน"],
-            "เรตช่วงเวลาที่ถึง (บ./หน่วย)": f"{active_r:.2f}",
-            "ยอดชำระรวม (บาท)": f"{billed_kwh * active_r:,.2f}",
-            "ส่วนต่างจากตู้ที่เลือก (บาท)": f"{(billed_kwh * active_r) - est_cost:+,.2f}"
-        })
-    st.dataframe(comp_rows, use_container_width=True, hide_index=True)
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_nearby_ocm(lat: float, lon: float, radius_km: float = 30.0, ocm_key: str = ""):
+    stations = []
+    try:
+        url = "https://api.openchargemap.io/v3/poi/"
+        params = {
+            "output": "json",
+            "latitude": lat,
+            "longitude": lon,
+            "distance": radius_km,
+            "distanceunit": "KM",
+            "maxresults": 25,
+            "compact": True,
+            "verbose": False,
+        }
+        headers = {"User-Agent": "EVRoutePlannerThailand/1.0"}
+        if ocm_key.strip():
+            headers["X-API-Key"] = ocm_key.strip()
+        resp = requests.get(url, params=params, headers=headers, timeout=10)
+        if resp.status_code == 200:
+            for item in resp.json():
+                addr = item.get("AddressInfo", {})
+                s_lat = addr.get("Latitude")
+                s_lon = addr.get("Longitude")
+                if s_lat is None or s_lon is None:
+                    continue
+                title = addr.get("Title", "EV Charger")
+                conns = item.get("Connections", [])
+                max_kw = max([c.get("PowerKW") or 50 for c in conns]) if conns else 50
+                provider = detect_provider(title)
+                stations.append({
+                    "name": title,
+                    "provider": provider,
+                    "lat": float(s_lat),
+                    "lon": float(s_lon),
+                    "kw": float(max_kw),
+                })
+    except Exception:
+        pass
 
-if "charge_logs" not in st.session_state:
-    st.session_state.charge_logs = []
+    for st_item in DEFAULT_STATIONS:
+        dist = haversine_km(lat, lon, st_item["lat"], st_item["lon"])
+        if dist <= radius_km:
+            stations.append(st_item.copy())
 
-col_slip, col_log = st.columns([1, 1.3])
+    unique = []
+    for s in stations:
+        s["straight_km"] = haversine_km(lat, lon, s["lat"], s["lon"])
+        if not any(haversine_km(s["lat"], s["lon"], u["lat"], u["lon"]) < 0.25 for u in unique):
+            unique.append(s)
 
-with col_slip:
-    st.markdown(f"""
-    <div style="background: #ffffff; color: #1e293b; padding: 16px; border-radius: 8px; border: 1px dashed #94a3b8; font-family: monospace;">
-        <div style="text-align: center; font-weight: bold; font-size: 1rem;">🧾 ใบเสร็จจำลองหน้าตู้ชาร์จ EV</div>
-        <div style="text-align: center; font-size: 0.8rem; color: #64748b;">{arrival_dt.strftime('%d/%m/%Y %H:%M')} น.</div>
-        <hr style="border-top: 1px dashed #cbd5e1;">
-        <div><b>สถานี:</b> {selected_station}</div>
-        <div><b>แอปชำระเงิน:</b> {provider_app_name}</div>
-        <div><b>ช่วงเวลา:</b> {'Off-Peak' if is_off_peak else 'On-Peak'}</div>
-        <div><b>แบตเตอรี่:</b> {current_soc_input}% → {target_soc}% (+{need_pct:.0f}%)</div>
-        <div><b>พลังงานเข้าแบต:</b> {net_kwh:.2f} kWh</div>
-        <div><b>หน่วยตัดมิเตอร์:</b> {billed_kwh:.2f} kWh {'(รวม Loss 5%)' if include_loss else ''}</div>
-        <div><b>อัตราค่าบริการ:</b> {rate_thb:.2f} บาท/kWh</div>
-        <hr style="border-top: 1px dashed #cbd5e1;">
-        <div style="display: flex; justify-content: space-between; font-size: 1.1rem; font-weight: bold;">
-            <span>ยอดรวมสุทธิ:</span>
-            <span>{est_cost:,.2f} บาท</span>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
+    unique.sort(key=lambda x: x["straight_km"])
+    return unique
 
-    if st.button("💾 บันทึกรายการชาร์จนี้ลงประวัติ", use_container_width=True):
-        st.session_state.charge_logs.append({
-            "วัน-เวลา": arrival_dt.strftime("%d/%m/%Y %H:%M"),
-            "สถานีชาร์จ": selected_station,
-            "แอปที่ใช้จ่าย": provider_app_name,
-            "ช่วงเวลา": "Off-Peak" if is_off_peak else "On-Peak",
-            "แบต (%)": f"{current_soc_input}%→{target_soc}%",
-            "หน่วย (kWh)": round(billed_kwh, 2),
-            "เรต (บ.)": rate_thb,
-            "ยอดเงิน (บาท)": round(est_cost, 2)
-        })
-        st.toast("✅ บันทึกรายการชาร์จเรียบร้อย!")
+def determine_tariff_period(arrival_dt: datetime, is_holiday: bool, provider_key: str):
+    p_info = PROVIDERS[provider_key]
+    if not p_info["has_tou"]:
+        return {
+            "period": "Flat Rate (อัตราเดียว)",
+            "rate": p_info["on_peak"],
+            "reason": f"{provider_key} คิดอัตราคงที่ตลอด 24 ชม.",
+        }
 
-with col_log:
-    st.markdown("**📒 ประวัติบันทึกค่าใช้จ่ายการชาร์จในทริปนี้**")
-    if st.session_state.charge_logs:
-        df_logs = pd.DataFrame(st.session_state.charge_logs)
-        st.dataframe(df_logs, use_container_width=True, hide_index=True)
-        total_spent = df_logs["ยอดเงิน (บาท)"].sum()
-        total_kwh_logged = df_logs["หน่วย (kWh)"].sum()
-        st.info(f"💰 **รวมค่าชาร์จทั้งหมด:** **{total_spent:,.2f} บาท** ({total_kwh_logged:.1f} kWh จาก {len(df_logs)} ครั้ง)")
+    is_weekend = arrival_dt.weekday() >= 5
+    arr_t = arrival_dt.time()
+    on_peak_start = time(9, 0)
+    on_peak_end = time(22, 0)
 
-        csv_data = df_logs.to_csv(index=False).encode("utf-8-sig")
-        c_dl, c_clr = st.columns(2)
-        c_dl.download_button("📥 ดาวน์โหลดประวัติ (.CSV)", data=csv_data, file_name="ev_charging_expenses.csv", mime="text/csv", use_container_width=True)
-        if c_clr.button("🗑️ ล้างประวัติทั้งหมด", use_container_width=True):
-            st.session_state.charge_logs = []
-            st.rerun()
+    if is_holiday:
+        return {
+            "period": "Off-Peak (วันหยุดนักขัตฤกษ์)",
+            "rate": p_info["off_peak"],
+            "reason": "ตรงกับวันหยุดนักขัตฤกษ์ → ได้อัตรา Off-Peak ตลอดทั้งวัน",
+        }
+    if is_weekend:
+        return {
+            "period": "Off-Peak (เสาร์–อาทิตย์)",
+            "rate": p_info["off_peak"],
+            "reason": f"วัน{arrival_dt.strftime('%A')} (สุดสัปดาห์) → ได้อัตรา Off-Peak ตลอดทั้งวัน",
+        }
+    if on_peak_start <= arr_t < on_peak_end:
+        return {
+            "period": "On-Peak (จันทร์–ศุกร์ 09:00–22:00)",
+            "rate": p_info["on_peak"],
+            "reason": f"ถึงสถานีเวลา {arrival_dt.strftime('%H:%M')} น. ในวันธรรมดา (ช่วง 09:00–22:00 น.)",
+        }
+    return {
+        "period": "Off-Peak (จันทร์–ศุกร์ 22:00–09:00)",
+        "rate": p_info["off_peak"],
+        "reason": f"ถึงสถานีเวลา {arrival_dt.strftime('%H:%M')} น. นอกช่วง On-Peak",
+    }
+
+# ==========================================
+# 4. SIDEBAR: VEHICLE & API SETTINGS
+# ==========================================
+with st.sidebar:
+    st.header("🚘 ข้อมูลรถ EV & ตั้งค่า")
+    car_model = st.text_input("รุ่นรถยนต์", value="Chery V23 Play")
+    battery_kwh = st.number_input("ความจุแบตเตอรี่ (kWh)", value=59.93, min_value=10.0, max_value=150.0, step=0.01)
+    efficiency_km_per_kwh = st.number_input("อัตราสิ้นเปลืองเฉลี่ย (km/kWh)", value=6.20, min_value=2.0, max_value=12.0, step=0.1)
+    avg_dc_kw = st.number_input("กำลังไฟชาร์จ DC เฉลี่ย (kW)", value=85.0, min_value=10.0, max_value=350.0, step=5.0)
+    charging_loss_pct = st.number_input("Charging Loss (%)", value=5.0, min_value=0.0, max_value=25.0, step=0.5)
+
+    st.divider()
+    st.subheader("🔑 API Keys (ไม่บังคับ)")
+    longdo_api_key = st.text_input("Longdo Map API Key", type="password", help="เว้นว่างได้ ระบบจะใช้ OpenStreetMap/OSRM อัตโนมัติ")
+    ocm_api_key = st.text_input("Open Charge Map API Key", type="password", help="เว้นว่างได้")
+
+# ==========================================
+# 5. MAIN HEADER & MODE SELECTION
+# ==========================================
+st.title("⚡ ระบบวางแผนเส้นทาง ค้นหาจุดชาร์จ และคำนวณค่าไฟ EV")
+st.caption(f"โปรไฟล์รถปัจจุบัน: **{car_model}** | แบต **{battery_kwh} kWh** | ระยะทางสูงสุด ~**{battery_kwh * efficiency_km_per_kwh:.0f} km** (100%)")
+
+mode = st.radio(
+    "เลือกโหมดการทำงาน:",
+    ["📍 โหมด GPS ค้นหาจุดชาร์จใกล้ฉันทันที", "🛣️ โหมดวางแผนเส้นทาง (ต้นทาง → ปลายทาง)"],
+    horizontal=True,
+)
+
+col_time1, col_time2, col_time3 = st.columns([1.2, 1.2, 1])
+with col_time1:
+    depart_date = st.date_input("วันที่ออกเดินทาง", value=datetime.now().date())
+with col_time2:
+    depart_time = st.time_input("เวลาออกเดินทาง", value=datetime.now().time().replace(second=0, microsecond=0))
+with col_time3:
+    is_public_holiday = st.checkbox("วันหยุดนักขัตฤกษ์ (Off-Peak)", value=False)
+
+depart_dt = datetime.combine(depart_date, depart_time)
+start_soc = st.slider("🔋 แบตเตอรี่เริ่มต้นก่อนออกเดินทาง (%)", min_value=5, max_value=100, value=100)
+
+selected_station = None
+travel_distance_km = 0.0
+travel_duration_min = 0.0
+route_coords = []
+
+# ==========================================
+# 6A. GPS MODE
+# ==========================================
+if mode == "📍 โหมด GPS ค้นหาจุดชาร์จใกล้ฉันทันที":
+    st.subheader("📍 ค้นหาสถานีชาร์จรอบพิกัดปัจจุบัน")
+    gcol1, gcol2, gcol3 = st.columns([1, 1, 1])
+    with gcol1:
+        gps_lat = st.number_input("Latitude (ละติจูด)", value=13.7025, format="%.6f")
+    with gcol2:
+        gps_lon = st.number_input("Longitude (ลองจิจูด)", value=100.6015, format="%.6f")
+    with gcol3:
+        search_radius = st.slider("รัศมีค้นหา (กม.)", min_value=5, max_value=250, value=150)
+
+    nearby_list = fetch_nearby_ocm(gps_lat, gps_lon, search_radius, ocm_api_key)
+
+    if nearby_list:
+        station_labels = [
+            f"{i+1}. {s['name']} (~{s['straight_km']:.1f} กม. | {s['provider']})"
+            for i, s in enumerate(nearby_list)
+        ]
+        chosen_idx = st.selectbox("เลือกสถานีชาร์จ (เรียงจากใกล้ → ไกล):", range(len(nearby_list)), format_func=lambda i: station_labels[i])
+        selected_station = nearby_list[chosen_idx]
+
+        route_info = get_osrm_route(gps_lat, gps_lon, selected_station["lat"], selected_station["lon"])
+        travel_distance_km = route_info["distance_km"]
+        travel_duration_min = route_info["duration_min"]
+        route_coords = route_info["coords"]
+
+        map_df = pd.DataFrame(
+            [{"lat": gps_lat, "lon": gps_lon, "type": "Origin"}]
+            + [{"lat": s["lat"], "lon": s["lon"], "type": "Charger"} for s in nearby_list]
+        )
+        st.map(map_df, latitude="lat", longitude="lon", size=20)
     else:
-        st.caption("ยังไม่มีรายการที่บันทึก กดปุ่ม **'💾 บันทึกรายการชาร์จนี้ลงประวัติ'** ทางซ้ายเพื่อเริ่มจดบันทึกค่าไฟ")
+        st.warning("ไม่พบสถานีชาร์จในรัศมีที่เลือก กรุณาขยายรัศมีค้นหา")
+
+# ==========================================
+# 6B. ROUTE MODE (ORIGIN -> DESTINATION)
+# ==========================================
+else:
+    st.subheader("🛣️ คำนวณเส้นทาง ต้นทาง → ปลายทาง")
+    rcol1, rcol2, rcol3 = st.columns([2, 2, 1])
+    with rcol1:
+        origin_input = st.text_input("จุดเริ่มต้น (Origin)", key="origin_text")
+    with rcol2:
+        dest_input = st.text_input("จุดหมายปลายทาง (Destination)", key="dest_text")
+    with rcol3:
+        st.write("")
+        st.write("")
+        if st.button("🔄 สลับไป-กลับ"):
+            st.session_state.origin_text, st.session_state.dest_text = (
+                st.session_state.dest_text,
+                st.session_state.origin_text,
+            )
+            st.rerun()
+
+    orig_geo = geocode_place(origin_input, longdo_api_key)
+    dest_geo = geocode_place(dest_input, longdo_api_key)
+
+    if orig_geo and dest_geo:
+        route_info = get_osrm_route(orig_geo["lat"], orig_geo["lon"], dest_geo["lat"], dest_geo["lon"])
+        total_route_km = route_info["distance_km"]
+        total_route_min = route_info["duration_min"]
+        route_coords = route_info["coords"]
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("ระยะทางรวม", f"{total_route_km:.1f} กม.")
+        m2.metric("เวลาขับขี่โดยประมาณ", f"{int(total_route_min // 60)} ชม. {int(total_route_min % 60)} นาที")
+        used_soc_total = (total_route_km / efficiency_km_per_kwh) / battery_kwh * 100.0
+        m3.metric("แบตที่ต้องใช้ทั้งเส้นทาง", f"{used_soc_total:.1f}%")
+
+        mid_lat = (orig_geo["lat"] + dest_geo["lat"]) / 2
+        mid_lon = (orig_geo["lon"] + dest_geo["lon"]) / 2
+        corridor_radius = max(40.0, total_route_km * 0.6)
+        route_stations = fetch_nearby_ocm(mid_lat, mid_lon, corridor_radius, ocm_api_key)
+
+        if route_stations:
+            for s in route_stations:
+                s["from_origin_km"] = haversine_km(orig_geo["lat"], orig_geo["lon"], s["lat"], s["lon"])
+            route_stations.sort(key=lambda x: x["from_origin_km"])
+
+            st.write("**เลือกสถานีแวะชาร์จระหว่างทาง:**")
+            st_labels = [
+                f"{s['name']} (ห่างจุดเริ่มต้น ~{s['from_origin_km']:.1f} กม. | {s['provider']})"
+                for s in route_stations
+            ]
+            chosen_idx = st.selectbox("สถานีชาร์จ:", range(len(route_stations)), format_func=lambda i: st_labels[i])
+            selected_station = route_stations[chosen_idx]
+
+            leg_info = get_osrm_route(orig_geo["lat"], orig_geo["lon"], selected_station["lat"], selected_station["lon"])
+            travel_distance_km = leg_info["distance_km"]
+            travel_duration_min = leg_info["duration_min"]
+
+        if route_coords:
+            sampled = route_coords[:: max(1, len(route_coords) // 100)]
+            st.map(pd.DataFrame(sampled, columns=["lat", "lon"]), latitude="lat", longitude="lon", size=10)
+    else:
+        st.info("กรุณาระบุชื่อสถานที่ต้นทางและปลายทางให้ชัดเจน เช่น 'Sukhumvit 85, Bangkok' และ 'Hua Hin'")
+
+# ==========================================
+# 7. AUTOMATIC FORMULA & COST CALCULATOR
+# ==========================================
+st.divider()
+st.subheader("🧮 ระบบคำนวณแบตเตอรี่คงเหลือและค่าชาร์จอัตโนมัติ")
+
+if selected_station:
+    provider_override = st.selectbox(
+        "ผู้ให้บริการสถานีชาร์จ (ตรวจจับอัตโนมัติ / ปรับเปลี่ยนได้):",
+        list(PROVIDERS.keys()),
+        index=list(PROVIDERS.keys()).index(selected_station["provider"]),
+    )
+
+    kwh_used_to_station = travel_distance_km / efficiency_km_per_kwh
+    soc_used_to_station = (kwh_used_to_station / battery_kwh) * 100.0
+    arrival_soc = max(0.0, start_soc - soc_used_to_station)
+    arrival_dt = depart_dt + timedelta(minutes=travel_duration_min)
+
+    tariff = determine_tariff_period(arrival_dt, is_public_holiday, provider_override)
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("ระยะทางถึงจุดชาร์จ", f"{travel_distance_km:.1f} กม.")
+    c2.metric("เวลาถึงสถานีโดยประมาณ", arrival_dt.strftime("%H:%M น."))
+    c3.metric("แบตคงเหลือเมื่อถึงสถานี", f"{arrival_soc:.1f}%", delta=f"-{soc_used_to_station:.1f}%", delta_color="inverse")
+    c4.metric("เรตค่าไฟที่เลือกอัตโนมัติ", f"{tariff['rate']:.2f} บ./kWh", delta=tariff["period"])
+
+    if arrival_soc <= 10.0:
+        st.error("⚠️ คำเตือน: แบตเตอรี่คงเหลือเมื่อถึงสถานีต่ำกว่า 10% ควรเลือกสถานีที่ใกล้กว่านี้")
+
+    target_soc = st.slider(
+        "🎯 เป้าหมายการชาร์จ (Target SOC %)",
+        min_value=min(95, int(math.ceil(arrival_soc)) + 1),
+        max_value=100,
+        value=max(80, min(95, int(math.ceil(arrival_soc)) + 5)),
+    )
+
+    net_kwh_needed = battery_kwh * max(0.0, (target_soc - arrival_soc)) / 100.0
+    loss_factor = 1.0 + (charging_loss_pct / 100.0)
+    billed_kwh = net_kwh_needed * loss_factor
+    total_cost_thb = billed_kwh * tariff["rate"]
+
+    effective_kw = min(avg_dc_kw, selected_station.get("kw", avg_dc_kw))
+    est_charge_minutes = (billed_kwh / max(1.0, effective_kw)) * 60.0
+
+    r1, r2, r3 = st.columns(3)
+    r1.metric("พลังงานที่จ่ายเข้าตู้ (รวม Loss)", f"{billed_kwh:.2f} kWh")
+    r2.metric("ค่าชาร์จโดยประมาณ", f"{total_cost_thb:.2f} บาท")
+    r3.metric("เวลาชาร์จโดยประมาณ", f"{int(est_charge_minutes)} นาที")
+
+    with st.expander("📐 รายละเอียดสูตรและเงื่อนไขที่ระบบเลือกใช้", expanded=True):
+        st.markdown(f"""
+        - **สถานีที่เลือก:** {selected_station['name']} (แอป: `{PROVIDERS[provider_override]['app_name']}`)
+        - **เงื่อนไขช่วงเวลา:** {tariff['reason']}
+        - **กฎผู้ให้บริการ:** {PROVIDERS[provider_override]['peak_rule']}
+        - **สูตรคำนวณพลังงานสุทธิ:** `({battery_kwh} kWh × ({target_soc}% - {arrival_soc:.1f}%)) / 100 = {net_kwh_needed:.2f} kWh`
+        - **สูตรรวม Charging Loss ({charging_loss_pct}%):** `{net_kwh_needed:.2f} kWh × {loss_factor:.2f} = {billed_kwh:.2f} kWh`
+        - **สูตรคำนวณค่าไฟฟ้า ({tariff['period']}):** `{billed_kwh:.2f} kWh × {tariff['rate']:.2f} บาท = {total_cost_thb:.2f} บาท`
+        """)
+
+    # ==========================================
+    # 8. CHARGER DISPLAY SIMULATOR & LOGGING
+    # ==========================================
+    st.divider()
+    sim_col, log_col = st.columns([1.2, 1])
+
+    with sim_col:
+        st.subheader("🖥️ จำลองหน้าจอตู้ชาร์จ (Charger Simulator)")
+        sim_progress = st.slider("จำลองความคืบหน้าการชาร์จ (%)", 0, 100, 100)
+        sim_soc = arrival_soc + (target_soc - arrival_soc) * (sim_progress / 100.0)
+        sim_kwh = billed_kwh * (sim_progress / 100.0)
+        sim_cost = total_cost_thb * (sim_progress / 100.0)
+        sim_min = est_charge_minutes * (sim_progress / 100.0)
+
+        st.progress(sim_progress / 100.0)
+        sc1, sc2, sc3 = st.columns(3)
+        sc1.metric("SOC ปัจจุบัน", f"{sim_soc:.1f}%")
+        sc2.metric("จ่ายไฟแล้ว", f"{sim_kwh:.2f} kWh")
+        sc3.metric("ยอดเงินสะสม", f"{sim_cost:.2f} ฿ ({int(sim_min)} นาที)")
+
+    with log_col:
+        st.subheader("🧾 บันทึกประวัติค่าชาร์จ")
+        if st.button("➕ บันทึกรายการนี้ลงประวัติ", use_container_width=True):
+            st.session_state.expense_log.append({
+                "วันที่/เวลา": arrival_dt.strftime("%Y-%m-%d %H:%M"),
+                "สถานี": selected_station["name"],
+                "ผู้ให้บริการ": provider_override,
+                "ช่วงเวลา": tariff["period"],
+                "SOC (%)": f"{arrival_soc:.0f}% -> {target_soc}%",
+                "พลังงาน (kWh)": round(billed_kwh, 2),
+                "เรต (บาท/kWh)": tariff["rate"],
+                "ยอดชำระ (บาท)": round(total_cost_thb, 2),
+            })
+            st.success("บันทึกรายการสำเร็จ!")
+
+if st.session_state.expense_log:
+    st.subheader("📊 ประวัติการชาร์จและส่งออกไฟล์")
+    log_df = pd.DataFrame(st.session_state.expense_log)
+    st.dataframe(log_df, use_container_width=True)
+
+    csv_buffer = io.StringIO()
+    log_df.to_csv(csv_buffer, index=False, encoding="utf-8-sig")
+    st.download_button(
+        label="⬇️ ดาวน์โหลดประวัติค่าชาร์จ (.CSV)",
+        data=csv_buffer.getvalue(),
+        file_name=f"ev_charging_log_{datetime.now().strftime('%Y%m%d')}.csv",
+        mime="text/csv",
+    )
+
