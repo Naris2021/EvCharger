@@ -492,23 +492,11 @@ dest_geo = None
 
 if search_mode == "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว":
     st.subheader("📡 ค้นหาสถานีชาร์จรอบพิกัด GPS หรือลิงก์ Google Maps")
-    gps_c1, gps_c2, gps_c3 = st.columns([3, 1, 1])
-    with gps_c1:
-        gps_query = st.text_input(
-            "วางลิงก์ Google Maps (เช่น https://maps.app.goo.gl/...) หรือใส่พิกัด Lat, Lon / ชื่อสถานที่",
-            value="13.7058, 100.6012",
-            placeholder="วางลิงก์ Google Maps ย่อ หรือ 12.5835, 99.9482"
-        )
-    with gps_c2:
-        st.write("")
-        st.write("")
-        if st.button("📍 ใช้พิกัดหัวหิน 52", use_container_width=True):
-            st.session_state.gps_coords = {"name": "หัวหิน 52 (GPS)", "lat": 12.5835, "lon": 99.9482}
-    with gps_c3:
-        st.write("")
-        st.write("")
-        if st.button("📍 ใช้พิกัดสุขุมวิท 85", use_container_width=True):
-            st.session_state.gps_coords = {"name": "สุขุมวิท 85 (GPS)", "lat": 13.7058, "lon": 100.6012}
+    gps_query = st.text_input(
+        "วางลิงก์ Google Maps (เช่น https://maps.app.goo.gl/...) หรือใส่พิกัด Lat, Lon / ชื่อสถานที่",
+        value="13.7058, 100.6012",
+        placeholder="วางลิงก์ Google Maps ย่อ หรือ 12.5835, 99.9482"
+    )
 
     parsed_gps = geocode_place(gps_query)
     if parsed_gps:
@@ -628,7 +616,8 @@ for st_item in active_stations:
     if st_item["power_kw"] < min_power_kw:
         continue
     if connector_filter:
-        if not any(c.lower() in st_item["connectors"].lower() for c in connector_filter):
+        st_conns = [c.strip().lower() for c in str(st_item["connectors"]).split(",")]
+        if not any(c.strip().lower() in st_conns for c in connector_filter):
             continue
 
     st_amenities = st_item.get("amenities", [])
