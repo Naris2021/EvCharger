@@ -895,8 +895,7 @@ if has_route:
 
 with st.expander("รายละเอียดการตรวจสอบวันหยุด ช่วงเวลา On-Peak / Off-Peak และสูตรคำนวณ", expanded=True):
     leg2_detail = (
-        f"
-    * **ระยะทางช่วงที่ 2 (สถานี → ปลายทาง):** `{leg2_km:.1f} กม.` (~{int(leg2_min)} นาที | ใช้ไฟ `{leg2_km * consumption_rate:.2f} kWh` ≈ `{(leg2_km * consumption_rate / battery_kwh) * 100:.1f}%`)"
+        f"\n    * **ระยะทางช่วงที่ 2 (สถานี → ปลายทาง):** `{leg2_km:.1f} กม.` (~{int(leg2_min)} นาที | ใช้ไฟ `{leg2_km * consumption_rate:.2f} kWh` ≈ `{(leg2_km * consumption_rate / battery_kwh) * 100:.1f}%`)"
         if has_route
         else ""
     )
