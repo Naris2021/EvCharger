@@ -546,10 +546,8 @@ chosen_station = df_nearby.iloc[chosen_idx]
 # ลิงก์นำทาง Google Maps ไปยังจุดชาร์จที่เลือก + ป้ายบอกประเภทหัวชาร์จชัดเจน
 gmaps_nav_url = f"https://www.google.com/maps/dir/?api=1&destination={chosen_station['lat']},{chosen_station['lon']}"
 gmaps_place_url = f"https://www.google.com/maps/search/?api=1&query={chosen_station['lat']},{chosen_station['lon']}"
-line_charger = f"🔌 **ประเภทหัวชาร์จ:** `{chosen_station['charge_type']}` — **{chosen_station['connector']}** (กำลังไฟสูงสุด `{chosen_station['kw']} kW`)"
-line_nav = f"📍 **นำทางไปยังจุดชาร์จที่เลือก:** [เปิดเส้นทางนำทางบน Google Maps]({gmaps_nav_url}) | [ดูตำแหน่งหมุดบน Google Maps]({gmaps_place_url})"
-st.markdown(f"{line_charger}  
-{line_nav}")
+st.markdown(f"🔌 **ประเภทหัวชาร์จ:** `{chosen_station['charge_type']}` — **{chosen_station['connector']}** (กำลังไฟสูงสุด `{chosen_station['kw']} kW`)")
+st.markdown(f"📍 **นำทางไปยังจุดชาร์จที่เลือก:** [เปิดเส้นทางนำทางบน Google Maps]({gmaps_nav_url}) | [ดูตำแหน่งหมุดบน Google Maps]({gmaps_place_url})")
 
 if has_route:
     drive_km, drive_min = route_km, route_min
