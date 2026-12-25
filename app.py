@@ -182,6 +182,8 @@ if "search_radius_km" not in st.session_state:
 # ==========================================
 # 3. HELPER FUNCTIONS (TOU, GOOGLE MAPS PARSER, SUPABASE, OSRM)
 # ==========================================
+import html
+
 def get_thai_tou_status(dt_th=None):
     if dt_th is None:
         tz_th = timezone(timedelta(hours=7))
@@ -203,9 +205,30 @@ def haversine_km(lat1, lon1, lat2, lon2):
     a = math.sin(dphi / 2)**2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2)**2
     return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
+def parse_clean_coords(raw_lat, raw_lon):
+    """ทำความสะอาดพิกัด ป้องกัน string ว่าง, NaN และแก้กรณี Lat/Lon สลับช่อง"""
+    if raw_lat is None or raw_lon is None:
+        return None, None
+    try:
+        lat = float(str(raw_lat).strip())
+        lon = float(str(raw_lon).strip())
+    except (ValueError, TypeError):
+        return None, None
+
+    if math.isnan(lat) or math.isnan(lon) or lat == 0.0 or lon == 0.0:
+        return None, None
+
+    # แก้กรณีพิกัดประเทศไทยสลับช่อง (Lat ควรอยู่ช่วง 5-21, Lon ควรอยู่ช่วง 97-106)
+    if lat > 50.0 and lon < 50.0:
+        lat, lon = lon, lat
+
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return None, None
+
+    return lat, lon
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def extract_coords_from_gmaps_url(url_or_text):
-    """แกะพิกัดจากลิงก์ Google Maps ทั้งแบบเต็มและแบบย่อ (goo.gl / maps.app.goo.gl)"""
     text = url_or_text.strip()
     if not ("http://" in text or "https://" in text or "goo.gl" in text or "maps.google" in text):
         return None
@@ -229,8 +252,8 @@ def extract_coords_from_gmaps_url(url_or_text):
     for pat in patterns:
         match = re.search(pat, decoded_url)
         if match:
-            lat, lon = float(match.group(1)), float(match.group(2))
-            if -90 <= lat <= 90 and -180 <= lon <= 180:
+            lat, lon = parse_clean_coords(match.group(1), match.group(2))
+            if lat is not None and lon is not None:
                 return {"name": f"พิกัดจากลิงก์ ({lat:.5f}, {lon:.5f})", "lat": lat, "lon": lon}
 
     place_match = re.search(r"/place/([^/@?]+)", decoded_url)
@@ -245,7 +268,6 @@ def geocode_place(query):
     if not query:
         return None
 
-    # 1. Check Google Maps URL first
     gmaps_res = extract_coords_from_gmaps_url(query)
     if gmaps_res:
         if "lat" in gmaps_res:
@@ -253,31 +275,28 @@ def geocode_place(query):
         elif "place_name_fallback" in gmaps_res:
             query = gmaps_res["place_name_fallback"]
 
-    # 2. Check raw "lat, lon"
     if "," in query:
         parts = query.split(",")
         if len(parts) == 2:
-            try:
-                lat, lon = float(parts[0].strip()), float(parts[1].strip())
-                if -90 <= lat <= 90 and -180 <= lon <= 180:
-                    return {"name": f"พิกัด ({lat:.5f}, {lon:.5f})", "lat": lat, "lon": lon}
-            except ValueError:
-                pass
+            lat, lon = parse_clean_coords(parts[0], parts[1])
+            if lat is not None and lon is not None:
+                return {"name": f"พิกัด ({lat:.5f}, {lon:.5f})", "lat": lat, "lon": lon}
 
-    # 3. Nominatim Geocoding
     try:
-        url = "https://nominatim.openstreetmap.org/search"
+        url = "https://openstreetmap.org"
         params = {"q": query, "format": "json", "limit": 1, "countrycodes": "th"}
         headers = {"User-Agent": "ThaiEVRoutePlanner/3.0"}
         resp = requests.get(url, params=params, headers=headers, timeout=6)
         data = resp.json()
         if data:
-            return {
-                "name": data[0].get("display_name", query).split(",")[0],
-                "full_name": data[0].get("display_name", query),
-                "lat": float(data[0]["lat"]),
-                "lon": float(data[0]["lon"])
-            }
+            lat, lon = parse_clean_coords(data[0]["lat"], data[0]["lon"])
+            if lat is not None and lon is not None:
+                return {
+                    "name": data[0].get("display_name", query).split(",")[0],
+                    "full_name": data[0].get("display_name", query),
+                    "lat": lat,
+                    "lon": lon
+                }
     except Exception:
         pass
     return None
@@ -314,152 +333,48 @@ def fetch_supabase_stations(sb_url, sb_key):
 
         normalized = []
         for idx, r in enumerate(all_rows):
-            lat = r.get("lat") or r.get("latitude")
-            lon = r.get("lon") or r.get("lng") or r.get("longitude")
+            raw_lat = r.get("lat") if r.get("lat") is not None else (r.get("latitude") or r.get("Lat") or r.get("LAT"))
+            raw_lon = r.get("lon") if r.get("lon") is not None else (r.get("lng") or r.get("long") or r.get("longitude") or r.get("Lon") or r.get("Lng") or r.get("LON"))
+
+            lat, lon = parse_clean_coords(raw_lat, raw_lon)
             if lat is None or lon is None:
                 continue
+
             raw_type = str(r.get("charger_type") or r.get("type") or "DC Fast Charge")
-            st_type = "DC Fast Charge" if "DC" in raw_type.upper() else "AC Normal Charge"
-            power_val = float(r.get("power_kw") or r.get("max_power") or (120 if st_type == "DC Fast Charge" else 22))
+            st_type = "AC Normal Charge" if ("AC" in raw_type.upper() or "TYPE 2" in raw_type.upper()) and "DC" not in raw_type.upper() else "DC Fast Charge"
+
+            try:
+                power_val = float(r.get("power_kw") or r.get("max_power") or (120 if st_type == "DC Fast Charge" else 22))
+            except (ValueError, TypeError):
+                power_val = 120.0 if st_type == "DC Fast Charge" else 22.0
+
             raw_amen = r.get("amenities")
             if isinstance(raw_amen, list):
-                amen_list = raw_amen
+                amen_list = [str(x).strip() for x in raw_amen if str(x).strip()]
             elif isinstance(raw_amen, str) and raw_amen.strip():
                 amen_list = [x.strip() for x in raw_amen.split(",") if x.strip()]
             else:
                 amen_list = []
 
+            raw_conn = str(r.get("connectors") or r.get("connector_type") or "").strip()
+            if not raw_conn or raw_conn.lower() == "none":
+                raw_conn = "CCS2" if st_type == "DC Fast Charge" else "Type 2"
+
             normalized.append({
                 "id": str(r.get("external_id") or r.get("id") or f"sb_{idx}"),
-                "name": str(r.get("name") or r.get("station_name") or "สถานีชาร์จ EV"),
-                "provider": str(r.get("provider") or r.get("operator") or "Other / General"),
-                "lat": float(lat),
-                "lon": float(lon),
-                "type": st_type,
-                "power_kw": power_val,
-                "connectors": str(r.get("connectors") or r.get("connector_type") or ("CCS2" if st_type == "DC Fast Charge" else "Type 2")),
-                "amenities": amen_list,
-                "province": str(r.get("province") or "-")
-            })
-        return normalized, f"เชื่อมต่อ Supabase สำเร็จ ({len(normalized):,} สถานีทั้งหมด)"
-    except Exception as e:
-        return [], f"เชื่อมต่อ Supabase ไม่สำเร็จ: {e}"
-
-def detect_provider_from_name(name_str):
-    n = name_str.upper()
-    if "PTT" in n or "PLUZ" in n:
-        return "PTT EV Station PluZ"
-    if "PEA" in n or "VOLTA" in n:
-        return "PEA VOLTA"
-    if "ELEX" in n or "EGAT" in n:
-        return "EleX by EGAT"
-    if "EA ANYWHERE" in n or "EA " in n:
-        return "EA Anywhere"
-    if "IGREEN" in n:
-        return "iGreen+"
-    if "EVOLT" in n:
-        return "Evolt"
-    if "REVER" in n:
-        return "ReverSharger"
-    if "TESLA" in n or "SUPERCHARGER" in n:
-        return "Tesla Supercharger"
-    return "Other / General"
-
-@st.cache_data(ttl=900, show_spinner=False)
-def search_longdo_live(lat, lon, radius_km, api_key):
-    if not api_key:
-        return []
-    keywords = ["สถานีชาร์จ", "EV Station", "PEA VOLTA", "PluZ", "EleX"]
-    found_map = {}
-    span_deg = max(0.05, min(0.8, (radius_km / 111.0) * 1.3))
-    url = "https://search.longdo.com/mapsearch/json/search"
-
-    for kw in keywords:
-        try:
-            params = {
-                "keyword": kw,
+                "name": str(r.get("name") or r.get("station_name") or "สถานีชาร์จ EV").strip(),
+                "provider": str(r.get("provider") or r.get("operator") or "Other / General").strip(),
                 "lat": lat,
                 "lon": lon,
-                "span": f"{span_deg:.4f},{span_deg:.4f}",
-                "limit": 50,
-                "key": api_key.strip()
-            }
-            resp = requests.get(url, params=params, timeout=6)
-            if resp.status_code == 200:
-                items = resp.json().get("data", [])
-                for item in items:
-                    st_id = str(item.get("id") or "")
-                    st_name = str(item.get("name") or "").strip()
-                    st_lat = item.get("lat")
-                    st_lon = item.get("lon")
-                    if not st_name or st_lat is None or st_lon is None:
-                        continue
-                    key_id = st_id if st_id else f"{st_lat:.5f}_{st_lon:.5f}"
-                    if key_id not in found_map:
-                        is_ac = "AC" in st_name.upper() or "TYPE 2" in st_name.upper()
-                        st_type = "AC Normal Charge" if is_ac else "DC Fast Charge"
-                        found_map[key_id] = {
-                            "id": f"ld_{key_id}",
-                            "name": f"{st_name} [Longdo Live]",
-                            "provider": detect_provider_from_name(st_name),
-                            "lat": float(st_lat),
-                            "lon": float(st_lon),
-                            "type": st_type,
-                            "power_kw": 22.0 if is_ac else 120.0,
-                            "connectors": "Type 2" if is_ac else "CCS2",
-                            "amenities": [],
-                            "province": "-"
-                        }
-        except Exception:
-            continue
-    return list(found_map.values())
-
-@st.cache_data(ttl=1800, show_spinner=False)
-def get_osrm_route(coords_tuple):
-    if len(coords_tuple) < 2:
-        return 0.0, 0.0, [], []
-    coord_str = ";".join([f"{lon},{lat}" for lat, lon in coords_tuple])
-    url = f"http://router.project-osrm.org/route/v1/driving/{coord_str}"
-    params = {"overview": "full", "geometries": "geojson", "steps": "false"}
-    try:
-        resp = requests.get(url, params=params, timeout=8)
-        data = resp.json()
-        if data.get("code") == "Ok" and data.get("routes"):
-            route = data["routes"][0]
-            dist_km = route["distance"] / 1000.0
-            dur_min = route["duration"] / 60.0
-            geom = [(lat, lon) for lon, lat in route["geometry"]["coordinates"]]
-            legs = [
-                {"distance_km": leg["distance"] / 1000.0, "duration_min": leg["duration"] / 60.0}
-                for leg in route.get("legs", [])
-            ]
-            return dist_km, dur_min, geom, legs
-    except Exception:
-        pass
-    total_km = 0.0
-    legs = []
-    for i in range(len(coords_tuple) - 1):
-        d = haversine_km(*coords_tuple[i], *coords_tuple[i + 1]) * 1.25
-        total_km += d
-        legs.append({"distance_km": d, "duration_min": (d / 75.0) * 60.0})
-    return total_km, (total_km / 75.0) * 60.0, list(coords_tuple), legs
-
-def point_to_route_min_dist(lat, lon, route_geom):
-    if not route_geom:
-        return 999.0
-    sampled = route_geom[::5] if len(route_geom) > 20 else route_geom
-    return min(haversine_km(lat, lon, r_lat, r_lon) for r_lat, r_lon in sampled)
-
-def build_gmaps_multi_url(points_list):
-    if len(points_list) < 2:
-        return ""
-    origin = f"{points_list[0][0]},{points_list[0][1]}"
-    dest = f"{points_list[-1][0]},{points_list[-1][1]}"
-    base = f"https://www.google.com/maps/dir/?api=1&origin={origin}&destination={dest}&travelmode=driving"
-    if len(points_list) > 2:
-        wps = "|".join([f"{p[0]},{p[1]}" for p in points_list[1:-1]])
-        base += f"&waypoints={urllib.parse.quote(wps)}"
-    return base
+                "type": st_type,
+                "power_kw": power_val,
+                "connectors": raw_conn,
+                "amenities": amen_list,
+                "province": str(r.get("province") or r.get("address") or "-")
+            })
+        return normalized, f"เชื่อมต่อ Supabase สำเร็จ ({len(normalized):,} สถานีที่มีพิกัดถูกต้อง)"
+    except Exception as e:
+        return [], f"เชื่อมต่อ Supabase ไม่สำเร็จ: {e}"
 
 # ==========================================
 # 4. SIDEBAR: EV SPEC, SUPABASE, AMENITIES & MAP
@@ -745,12 +660,12 @@ if use_longdo_live and ld_key_input:
 # ==========================================
 filtered_stations = []
 for st_item in active_stations:
-    if st_item["type"] not in charger_type_filter:
+    if charger_type_filter and st_item["type"] not in charger_type_filter:
         continue
     if st_item["power_kw"] < min_power_kw:
         continue
     if connector_filter:
-        st_conns = [c.strip().lower() for c in str(st_item["connectors"]).split(",")]
+        st_conns = str(st_item["connectors"]).lower()
         if not any(c.strip().lower() in st_conns for c in connector_filter):
             continue
 
@@ -784,23 +699,24 @@ filtered_stations.sort(key=lambda x: x["dist_from_origin_km"])
 # 8. INTERACTIVE SATELLITE MAP WITH HOVER TOOLTIPS
 # ==========================================
 st.subheader("🛰️ แผนที่เส้นทางและสถานีชาร์จ (ชี้ที่หมุดเพื่อดูชื่อและรายละเอียด)")
+st.caption(f"📍 กำลังแสดงหมุดสถานีชาร์จบนแผนที่จำนวน **{len(filtered_stations)} แห่ง** (จากฐานข้อมูลทั้งหมด {len(active_stations):,} แห่ง)")
 
-center_lat = np.mean([p["lat"] for p in all_route_points])
-center_lon = np.mean([p["lon"] for p in all_route_points])
+center_lat = float(np.mean([p["lat"] for p in all_route_points]))
+center_lon = float(np.mean([p["lon"] for p in all_route_points]))
 zoom_level = 12 if search_mode == "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว" else 8
 
 m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_level, tiles=None)
 
 if "Satellite Hybrid" in map_style:
     folium.TileLayer(
-        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        tiles="https://arcgisonline.com{z}/{y}/{x}",
         attr="Esri World Imagery",
         name="Satellite Imagery",
         overlay=False,
         control=True
     ).add_to(m)
     folium.TileLayer(
-        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        tiles="https://arcgisonline.com{z}/{y}/{x}",
         attr="Esri Labels",
         name="Labels & Roads",
         overlay=True,
@@ -808,7 +724,7 @@ if "Satellite Hybrid" in map_style:
     ).add_to(m)
 elif "Satellite Pure" in map_style:
     folium.TileLayer(
-        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        tiles="https://arcgisonline.com{z}/{y}/{x}",
         attr="Esri World Imagery",
         name="Satellite Pure",
         overlay=False,
@@ -828,10 +744,11 @@ if len(route_geom) >= 2:
 
 # Origin / GPS Pin
 origin_label = "จุดพิกัดค้นหา (GPS)" if search_mode == "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว" else "จุดเริ่มต้น"
+safe_origin_name = html.escape(str(origin_geo['name']))
 folium.Marker(
     location=[origin_geo["lat"], origin_geo["lon"]],
-    tooltip=folium.Tooltip(f"🟢 <b>{origin_label}:</b> {origin_geo['name']}", sticky=True),
-    popup=folium.Popup(f"<b>{origin_label}</b><br>{origin_geo['name']}<br>พิกัด: {origin_geo['lat']:.5f}, {origin_geo['lon']:.5f}", max_width=260),
+    tooltip=folium.Tooltip(f"🟢 <b>{origin_label}:</b> {safe_origin_name}", sticky=True),
+    popup=folium.Popup(f"<b>{origin_label}</b><br>{safe_origin_name}<br>พิกัด: {origin_geo['lat']:.5f}, {origin_geo['lon']:.5f}", max_width=260),
     icon=folium.Icon(color="green", icon="play", prefix="fa")
 ).add_to(m)
 
@@ -850,14 +767,15 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
 if search_mode != "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว":
     for idx, wp in enumerate(st.session_state.waypoints):
         leg_dist = route_legs[idx]["distance_km"] if idx < len(route_legs) else 0
+        safe_wp_name = html.escape(str(wp['name']))
         folium.Marker(
             location=[wp["lat"], wp["lon"]],
             tooltip=folium.Tooltip(
-                f"🟠 <b>จุดแวะที่ {idx + 1}:</b> {wp['name']} (ระยะช่วงนี้ {leg_dist:.1f} กม.)",
+                f"🟠 <b>จุดแวะที่ {idx + 1}:</b> {safe_wp_name} (ระยะช่วงนี้ {leg_dist:.1f} กม.)",
                 sticky=True
             ),
             popup=folium.Popup(
-                f"<b>จุดแวะที่ {idx + 1}</b><br>{wp['name']}<br>"
+                f"<b>จุดแวะที่ {idx + 1}</b><br>{safe_wp_name}<br>"
                 f"ระยะทางช่วงก่อนหน้า: {leg_dist:.1f} กม.<br>"
                 f"พิกัด: {wp['lat']:.5f}, {wp['lon']:.5f}",
                 max_width=260
@@ -866,27 +784,34 @@ if search_mode != "ค้นหาสถานีรอบพิกัด GPS / 
         ).add_to(m)
 
     if dest_geo:
+        safe_dest_name = html.escape(str(dest_geo['name']))
         folium.Marker(
             location=[dest_geo["lat"], dest_geo["lon"]],
-            tooltip=folium.Tooltip(f"🔴 <b>จุดหมายปลายทาง:</b> {dest_geo['name']} (รวม {total_dist_km:.1f} กม.)", sticky=True),
-            popup=folium.Popup(f"<b>จุดหมายปลายทาง</b><br>{dest_geo['name']}<br>ระยะทางรวม: {total_dist_km:.1f} กม.", max_width=260),
+            tooltip=folium.Tooltip(f"🔴 <b>จุดหมายปลายทาง:</b> {safe_dest_name} (รวม {total_dist_km:.1f} กม.)", sticky=True),
+            popup=folium.Popup(f"<b>จุดหมายปลายทาง</b><br>{safe_dest_name}<br>ระยะทางรวม: {total_dist_km:.1f} กม.", max_width=260),
             icon=folium.Icon(color="red", icon="stop", prefix="fa")
         ).add_to(m)
 
 # EV Charging Station Pins
+all_map_coords = [[p["lat"], p["lon"]] for p in all_route_points]
 for st_item in filtered_stations:
     is_dc = st_item["type"] == "DC Fast Charge"
     pin_color = "blue" if is_dc else "purple"
-    amenities_str = ", ".join(st_item["amenities"]) if st_item["amenities"] else "ไม่มีข้อมูล"
+    safe_st_name = html.escape(str(st_item["name"]))
+    safe_provider = html.escape(str(st_item["provider"]))
+    safe_conns = html.escape(str(st_item["connectors"]))
+    amenities_str = html.escape(", ".join(st_item["amenities"])) if st_item["amenities"] else "ไม่มีข้อมูล"
+
     tooltip_html = (
-        f"⚡ <b>{st_item['name']}</b> ({st_item['provider']})<br>"
+        f"⚡ <b>{safe_st_name}</b> ({safe_provider})<br>"
         f"หัวชาร์จ: {st_item['type']} {st_item['power_kw']} kW | ห่าง {st_item['dist_from_route_km']} กม.<br>"
         f"สิ่งอำนวยความสะดวก: {amenities_str}"
     )
     popup_html = (
-        f"<b>{st_item['name']}</b><br>"
-        f"ผู้ให้บริการ: {st_item['provider']}<br>"
-        f"กำลังไฟ: {st_item['power_kw']} kW ({st_item['connectors']})<br>"
+        f"<b>{safe_st_name}</b><br>"
+        f"ผู้ให้บริการ: {safe_provider}<br>"
+        f"กำลังไฟ: {st_item['power_kw']} kW ({safe_conns})<br>"
+        f"พิกัด: {st_item['lat']:.5f}, {st_item['lon']:.5f}<br>"
         f"สิ่งอำนวยความสะดวก: {amenities_str}"
     )
     folium.Marker(
@@ -895,22 +820,12 @@ for st_item in filtered_stations:
         popup=folium.Popup(popup_html, max_width=300),
         icon=folium.Icon(color=pin_color, icon="bolt", prefix="fa")
     ).add_to(m)
+    all_map_coords.append([st_item["lat"], st_item["lon"]])
+
+if len(all_map_coords) > 1:
+    m.fit_bounds(all_map_coords, padding=(30, 30))
 
 st_folium(m, width=None, height=500, returned_objects=[])
-
-# Route Summary Metrics
-if search_mode != "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว":
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("ระยะทางรวมทั้งหมด", f"{total_dist_km:.1f} กม.")
-    m2.metric("เวลาขับขี่โดยประมาณ", f"{int(total_dur_min // 60)} ชม. {int(total_dur_min % 60)} นาที")
-    m3.metric("พลังงานที่ใช้ทั้งทริป", f"{(total_dist_km / eff_km_kwh):.1f} kWh")
-    m4.metric("สถานีชาร์จที่ผ่านเกณฑ์", f"{len(filtered_stations)} แห่ง")
-
-    gmaps_url = build_gmaps_multi_url(tuple((p["lat"], p["lon"]) for p in all_route_points))
-    if gmaps_url:
-        st.link_button("🧭 เปิดเส้นทางพร้อมจุดแวะทั้งหมดใน Google Maps", gmaps_url)
-else:
-    st.metric("จำนวนสถานีชาร์จที่พบในรัศมี", f"{len(filtered_stations)} แห่ง")
 
 # ==========================================
 # 9. STATION TABLE & AUTO CHARGING CALCULATOR
