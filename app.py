@@ -821,7 +821,7 @@ zoom_level = 12 if search_mode == "ค้นหาสถานีรอบพิ
 
 m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_level, tiles=None)
 
-esri_base = "https://arcgisonline.com" + "/ArcGIS/rest/services/"
+esri_base = "https://server. arcgisonline.com" + "/ArcGIS/rest/services/"
 tile_suffix = "/MapServer/tile/{z}/{y}/{x}"
 
 if "Satellite Hybrid" in map_style:
