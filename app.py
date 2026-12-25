@@ -992,7 +992,7 @@ else:
     if not display_stations:
         st.info(f"ไม่พบสถานีประเภท {quick_charger_btn} ในรายการที่กรองไว้")
     else:
-    st.success(f"🔍 พบสถานีชาร์จที่ตรงตามเงื่อนไขทั้งหมด **{len(display_stations)} แห่ง** (จากที่กรองในรัศมี {len(filtered_stations)} แห่ง)")
+        st.success(f"🔍 พบสถานีชาร์จที่ตรงตามเงื่อนไขทั้งหมด **{len(display_stations)} แห่ง** (จากที่กรองในรัศมี {len(filtered_stations)} แห่ง)")
         with st.expander("📋 ดูตารางเปรียบเทียบสถานีชาร์จทั้งหมดที่ผ่านเกณฑ์", expanded=False):
             df_st = pd.DataFrame([
                 {
@@ -1010,6 +1010,7 @@ else:
             st.dataframe(df_st, use_container_width=True)
 
         station_labels = [
+
             f"{s['name']} | {s['type']} {s['power_kw']} kW | ห่างต้นทาง {s['dist_from_origin_km']} กม. ({len(s['amenities'])} สิ่งอำนวยความสะดวก)"
             for s in display_stations
         ]
