@@ -1,0 +1,26 @@
+name: Update Hua Hin & Thap Sakae EV Stations
+
+on:
+  workflow_dispatch:
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: pip install requests supabase
+
+      - name: Run update script
+        env:
+          LONGDO_API_KEY: ${{ secrets.LONGDO_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python update_huahin_thapsakae.py
