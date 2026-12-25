@@ -176,6 +176,8 @@ if "origin_text" not in st.session_state:
     st.session_state.origin_text = "สุขุมวิท 85 กรุงเทพ"
 if "dest_text" not in st.session_state:
     st.session_state.dest_text = "ประจวบคีรีขันธ์"
+if "search_radius_km" not in st.session_state:
+    st.session_state.search_radius_km = 15
 
 # ==========================================
 # 3. HELPER FUNCTIONS (TOU, GOOGLE MAPS PARSER, SUPABASE, OSRM)
@@ -458,7 +460,6 @@ with st.sidebar:
         default=["CCS2", "Type 2", "CHAdeMO"]
     )
     min_power_kw = st.slider("กำลังไฟขั้นต่ำ (kW)", 0, 150, 22, step=10)
-    corridor_radius_km = st.slider("รัศมีค้นหา (กม.)", 1, 50, 10)
 
 # ==========================================
 # 5. MAIN HEADER & TOU STATUS
@@ -492,11 +493,23 @@ dest_geo = None
 
 if search_mode == "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว":
     st.subheader("📡 ค้นหาสถานีชาร์จรอบพิกัด GPS หรือลิงก์ Google Maps")
-    gps_query = st.text_input(
-        "วางลิงก์ Google Maps (เช่น https://maps.app.goo.gl/...) หรือใส่พิกัด Lat, Lon / ชื่อสถานที่",
-        value="13.7058, 100.6012",
-        placeholder="วางลิงก์ Google Maps ย่อ หรือ 12.5835, 99.9482"
-    )
+    col_g1, col_g2 = st.columns([2.5, 1.5])
+    with col_g1:
+        gps_query = st.text_input(
+            "วางลิงก์ Google Maps (เช่น https://maps.app.goo.gl/...) หรือใส่พิกัด Lat, Lon / ชื่อสถานที่",
+            value="13.7058, 100.6012",
+            placeholder="วางลิงก์ Google Maps ย่อ หรือ 12.5835, 99.9482"
+        )
+    with col_g2:
+        corridor_radius_km = st.slider(
+            "📏 ปรับระยะการค้นหารอบจุด (กม.)",
+            min_value=1,
+            max_value=100,
+            value=st.session_state.search_radius_km,
+            step=1,
+            key="gps_radius_slider"
+        )
+        st.session_state.search_radius_km = corridor_radius_km
 
     parsed_gps = geocode_place(gps_query)
     if parsed_gps:
@@ -529,6 +542,16 @@ else:
                 st.session_state.origin_text,
             )
             st.rerun()
+
+    corridor_radius_km = st.slider(
+        "📏 ปรับระยะการค้นหาสถานีชาร์จห่างจากแนวเส้นทางไม่เกิน (กม.)",
+        min_value=1,
+        max_value=50,
+        value=min(st.session_state.search_radius_km, 50),
+        step=1,
+        key="route_radius_slider"
+    )
+    st.session_state.search_radius_km = corridor_radius_km
 
     # Custom Waypoint Adder
     with st.expander("➕ เพิ่ม / จัดการจุดแวะพักระหว่างทางแบบเลือกเอง (Custom Waypoints)", expanded=True):
