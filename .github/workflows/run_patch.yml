@@ -17,8 +17,8 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Run patch_app2.py
-        run: python patch_app2.py
+      - name: Run patch_app_v2.py
+        run: python patch_app_v2.py
 
       - name: Save updated app.py to GitHub
         run: |
