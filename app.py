@@ -206,7 +206,6 @@ def haversine_km(lat1, lon1, lat2, lon2):
     return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 def parse_clean_coords(raw_lat, raw_lon):
-    """ทำความสะอาดพิกัด ป้องกัน string ว่าง, NaN และแก้กรณี Lat/Lon สลับช่อง"""
     if raw_lat is None or raw_lon is None:
         return None, None
     try:
@@ -214,17 +213,12 @@ def parse_clean_coords(raw_lat, raw_lon):
         lon = float(str(raw_lon).strip())
     except (ValueError, TypeError):
         return None, None
-
     if math.isnan(lat) or math.isnan(lon) or lat == 0.0 or lon == 0.0:
         return None, None
-
-    # แก้กรณีพิกัดประเทศไทยสลับช่อง (Lat ควรอยู่ช่วง 5-21, Lon ควรอยู่ช่วง 97-106)
     if lat > 50.0 and lon < 50.0:
         lat, lon = lon, lat
-
     if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
         return None, None
-
     return lat, lon
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -282,25 +276,37 @@ def geocode_place(query):
             if lat is not None and lon is not None:
                 return {"name": f"พิกัด ({lat:.5f}, {lon:.5f})", "lat": lat, "lon": lon}
 
+    ld_key = st.secrets.get("LONGDO_API_KEY", "") if hasattr(st, "secrets") else ""
+    if ld_key:
+        try:
+            ld_url = "https://" + "search." + "longdo.com" + "/mapsearch/json/search"
+            resp = requests.get(ld_url, params={"keyword": query, "limit": 1, "key": ld_key.strip()}, timeout=5)
+            if resp.status_code == 200:
+                items = resp.json().get("data", [])
+                if items:
+                    lat, lon = parse_clean_coords(items[0].get("lat"), items[0].get("lon"))
+                    if lat is not None and lon is not None:
+                        return {"name": items[0].get("name", query), "lat": lat, "lon": lon}
+        except Exception:
+            pass
+
     try:
-        url = "https://openstreetmap.org"
+        nom_url = "https://" + "nominatim." + "openstreetmap.org" + "/search"
         params = {"q": query, "format": "json", "limit": 1, "countrycodes": "th"}
-        headers = {"User-Agent": "ThaiEVRoutePlanner/3.0"}
-        resp = requests.get(url, params=params, headers=headers, timeout=6)
+        headers = {"User-Agent": "ThaiEVRoutePlanner/5.0"}
+        resp = requests.get(nom_url, params=params, headers=headers, timeout=6)
         data = resp.json()
         if data:
             lat, lon = parse_clean_coords(data[0]["lat"], data[0]["lon"])
             if lat is not None and lon is not None:
                 return {
                     "name": data[0].get("display_name", query).split(",")[0],
-                    "full_name": data[0].get("display_name", query),
                     "lat": lat,
                     "lon": lon
                 }
     except Exception:
         pass
     return None
-
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_supabase_stations(sb_url, sb_key):
     if not sb_url or not sb_key:
@@ -335,14 +341,12 @@ def fetch_supabase_stations(sb_url, sb_key):
         for idx, r in enumerate(all_rows):
             raw_lat = r.get("lat") if r.get("lat") is not None else (r.get("latitude") or r.get("Lat") or r.get("LAT"))
             raw_lon = r.get("lon") if r.get("lon") is not None else (r.get("lng") or r.get("long") or r.get("longitude") or r.get("Lon") or r.get("Lng") or r.get("LON"))
-
             lat, lon = parse_clean_coords(raw_lat, raw_lon)
             if lat is None or lon is None:
                 continue
 
             raw_type = str(r.get("charger_type") or r.get("type") or "DC Fast Charge")
             st_type = "AC Normal Charge" if ("AC" in raw_type.upper() or "TYPE 2" in raw_type.upper()) and "DC" not in raw_type.upper() else "DC Fast Charge"
-
             try:
                 power_val = float(r.get("power_kw") or r.get("max_power") or (120 if st_type == "DC Fast Charge" else 22))
             except (ValueError, TypeError):
@@ -375,6 +379,7 @@ def fetch_supabase_stations(sb_url, sb_key):
         return normalized, f"เชื่อมต่อ Supabase สำเร็จ ({len(normalized):,} สถานีที่มีพิกัดถูกต้อง)"
     except Exception as e:
         return [], f"เชื่อมต่อ Supabase ไม่สำเร็จ: {e}"
+
 def detect_provider_from_name(name_str):
     n = name_str.upper()
     if "PTT" in n or "PLUZ" in n:
@@ -402,7 +407,7 @@ def search_longdo_live(lat, lon, radius_km, api_key):
     keywords = ["สถานีชาร์จ", "EV Station", "PEA VOLTA", "PluZ", "EleX"]
     found_map = {}
     span_deg = max(0.05, min(0.8, (radius_km / 111.0) * 1.3))
-    url = "https://longdo.com"
+    url = "https://" + "search." + "longdo.com" + "/mapsearch/json/search"
 
     for kw in keywords:
         try:
@@ -448,7 +453,7 @@ def get_osrm_route(coords_tuple):
     if len(coords_tuple) < 2:
         return 0.0, 0.0, [], []
     coord_str = ";".join([f"{lon},{lat}" for lat, lon in coords_tuple])
-    url = f"http://project-osrm.org{coord_str}"
+    url = "http://" + "router." + "project-osrm.org" + f"/route/v1/driving/{coord_str}"
     params = {"overview": "full", "geometries": "geojson", "steps": "false"}
     try:
         resp = requests.get(url, params=params, timeout=8)
@@ -484,7 +489,7 @@ def build_gmaps_multi_url(points_list):
         return ""
     origin = f"{points_list[0][0]},{points_list[0][1]}"
     dest = f"{points_list[-1][0]},{points_list[-1][1]}"
-    base = f"https://google.com{origin}&destination={dest}&travelmode=driving"
+    base = "https://" + "www." + "google.com" + f"/maps/dir/?api=1&origin={origin}&destination={dest}&travelmode=driving"
     if len(points_list) > 2:
         wps = "|".join([f"{p[0]},{p[1]}" for p in points_list[1:-1]])
         base += f"&waypoints={urllib.parse.quote(wps)}"
