@@ -812,6 +812,9 @@ filtered_stations.sort(key=lambda x: x["dist_from_origin_km"])
 # ==========================================
 # 8. INTERACTIVE SATELLITE MAP WITH HOVER TOOLTIPS
 # ==========================================
+
+st.subheader("🛰️ แผนที่เส้นทางและสถานีชาร์จ (ชี้ที่หมุดเพื่อดูชื่อและรายละเอียด)")
+st.caption(f"📍 กำลังแสดงหมุดสถานีชาร์จบนแผนที่จำนวน **{len(filtered_stations)} แห่ง** (จากฐานข้อมูลทั้งหมด {len(active_stations):,} แห่ง)")
 center_lat = float(np.mean([p["lat"] for p in all_route_points]))
 center_lon = float(np.mean([p["lon"] for p in all_route_points]))
 zoom_level = 12 if search_mode == "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว" else 8
