@@ -28,7 +28,7 @@ def detect_provider(name):
 
 # ใช้การต่อสตริงเพื่อป้องกัน URL ถูกตัดทอน
 API_URL = (
-    https://search.longdo.com/mapsearch/json/search
+    "https://search.longdo.com/mapsearch/json/search"
 )
 headers = {"Referer": "https://longdo.com"}
 
