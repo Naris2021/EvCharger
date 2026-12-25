@@ -1,11 +1,10 @@
-import pandas as pd
+import os
 import requests
 from supabase import create_client
 
-# 1. ใส่ Key ของคุณ (นำมาจากไฟล์ .env หรือ secrets.toml ของโปรเจกต์)
-LONGDO_KEY = "ใส่_LONGDO_API_KEY_ของคุณ"
-SUPABASE_URL = "ใส่_SUPABASE_URL_ของคุณ"
-SUPABASE_KEY = "ใส่_SUPABASE_KEY_ของคุณ"
+LONGDO_KEY = os.environ.get("LONGDO_API_KEY")
+SUPABASE_URL = os.environ.get("SUPABASE_URL")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
 
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
@@ -27,7 +26,6 @@ def detect_provider(name):
   return "อื่นๆ"
 
 
-# 2. คำค้นหาเจาะจงโซนหัวหิน และ ทับสะแก ด้วย tag สถานีชาร์จของ Longdo Map
 queries = [
     {"keyword": "ทับสะแก", "tag": "ev_charging_station"},
     {"keyword": "ปตท ทับสะแก", "tag": "ev_charging_station"},
@@ -37,7 +35,7 @@ queries = [
 ]
 
 records = {}
-print("กำลังดึงข้อมูลสถานีชาร์จโซนหัวหิน และ ทับสะแก จาก Longdo Map...")
+print("กำลังดึงข้อมูลโซนหัวหิน และ ทับสะแก จาก Longdo Map...")
 
 for q in queries:
   res = requests.get(
@@ -53,7 +51,6 @@ for q in queries:
   for item in res.get("data", []):
     poi_id = item.get("id")
     name = item.get("name", "")
-    # กรองเฉพาะจุดชาร์จสาธารณะ ไม่เอา Home Charger
     if poi_id and poi_id not in records and "home" not in name.lower():
       records[poi_id] = {
           "external_id": poi_id,
@@ -69,19 +66,11 @@ for q in queries:
           "is_verified": False,
       }
 
-# 3. อัปเดตเข้า Supabase และเซฟเป็นไฟล์ CSV สำรองไว้ดูใน Excel
 if records:
   data_list = list(records.values())
   supabase.table("ev_stations").upsert(
       data_list, on_conflict="external_id"
   ).execute()
-  print(f"✅ อัปเดตข้อมูลเข้า Supabase สำเร็จทั้งหมด {len(data_list)} สถานี!")
-
-  df = pd.DataFrame(data_list)
-  df.to_csv("huahin_thapsakae_updated.csv", index=False, encoding="utf-8-sig")
-  print(
-      "📁 บันทึกไฟล์ huahin_thapsakae_updated.csv เรียบร้อย (เปิดใน Excel"
-      " ภาษาไทยไม่เพี้ยน)"
-  )
+  print(f"✅ อัปเดตเข้า Supabase สำเร็จทั้งหมด {len(data_list)} สถานี!")
 else:
-  print("⚠️ ไม่พบข้อมูลใหม่ โปรดตรวจสอบ LONGDO_KEY")
+  print("⚠️ ไม่พบข้อมูลใหม่")
