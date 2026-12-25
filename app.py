@@ -222,42 +222,7 @@ def parse_clean_coords(raw_lat, raw_lon):
     return lat, lon
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def extract_coords_from_gmaps_url(url_or_text):
-    text = url_or_text.strip()
-    if not ("http://" in text or "https://" in text or "goo.gl" in text or "maps.google" in text):
-        return None
-    target_url = text
-    try:
-        if "goo.gl" in text or "maps.app" in text:
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-            resp = requests.get(text, headers=headers, allow_redirects=True, timeout=8)
-            target_url = resp.url
-    except Exception:
-        pass
-
-    decoded_url = urllib.parse.unquote(target_url)
-    patterns = [
-        r"@(-?\d+\.\d+),(-?\d+\.\d+)",
-        r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)",
-        r"[?&](?:q|ll|destination|origin)=(-?\d+\.\d+),(-?\d+\.\d+)",
-        r"/place/[^/]+/@(-?\d+\.\d+),(-?\d+\.\d+)",
-        r"/dir/[^/]+/(-?\d+\.\d+),(-?\d+\.\d+)"
-    ]
-    for pat in patterns:
-        match = re.search(pat, decoded_url)
-        if match:
-            lat, lon = parse_clean_coords(match.group(1), match.group(2))
-            if lat is not None and lon is not None:
-                return {"name": f"พิกัดจากลิงก์ ({lat:.5f}, {lon:.5f})", "lat": lat, "lon": lon}
-
-    place_match = re.search(r"/place/([^/@?]+)", decoded_url)
-    if place_match:
-        place_name = place_match.group(1).replace("+", " ").strip()
-        return {"place_name_fallback": place_name}
-    return None
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def geocode_place(query):
+def geocode_place(query, ld_key=""):
     query = query.strip()
     if not query:
         return None
@@ -276,11 +241,11 @@ def geocode_place(query):
             if lat is not None and lon is not None:
                 return {"name": f"พิกัด ({lat:.5f}, {lon:.5f})", "lat": lat, "lon": lon}
 
-    ld_key = st.secrets.get("LONGDO_API_KEY", "") if hasattr(st, "secrets") else ""
-    if ld_key:
+    active_ld_key = ld_key.strip() if ld_key else (st.secrets.get("LONGDO_API_KEY", "") if hasattr(st, "secrets") else "")
+    if active_ld_key:
         try:
             ld_url = "https://" + "search." + "longdo.com" + "/mapsearch/json/search"
-            resp = requests.get(ld_url, params={"keyword": query, "limit": 1, "key": ld_key.strip()}, timeout=5)
+            resp = requests.get(ld_url, params={"keyword": query, "limit": 1, "key": active_ld_key}, timeout=5)
             if resp.status_code == 200:
                 items = resp.json().get("data", [])
                 if items:
@@ -293,7 +258,7 @@ def geocode_place(query):
     try:
         nom_url = "https://" + "nominatim." + "openstreetmap.org" + "/search"
         params = {"q": query, "format": "json", "limit": 1, "countrycodes": "th"}
-        headers = {"User-Agent": "ThaiEVRoutePlanner/5.0"}
+        headers = {"User-Agent": "ThaiEVRoutePlanner/6.0"}
         resp = requests.get(nom_url, params=params, headers=headers, timeout=6)
         data = resp.json()
         if data:
@@ -307,6 +272,7 @@ def geocode_place(query):
     except Exception:
         pass
     return None
+
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_supabase_stations(sb_url, sb_key):
     if not sb_url or not sb_key:
@@ -631,10 +597,13 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
         )
         st.session_state.search_radius_km = corridor_radius_km
 
-    parsed_gps = geocode_place(gps_query)
+        parsed_gps = geocode_place(gps_query, ld_key_input)
     if parsed_gps:
         st.session_state.gps_coords = parsed_gps
+    else:
+        st.warning(f"⚠️ ไม่พบสถานที่ '{gps_query}' ลองพิมพ์ชื่อเต็ม (เช่น 'ประจวบคีรีขันธ์') หรือวางลิงก์ Google Maps")
     origin_geo = st.session_state.gps_coords or {"name": "จุดพิกัดปัจจุบัน", "lat": 13.7058, "lon": 100.6012}
+
     all_route_points = [origin_geo]
     st.success(f"📌 ศูนย์กลางการค้นหา: **{origin_geo['name']}** (`{origin_geo['lat']:.5f}, {origin_geo['lon']:.5f}`) ในรัศมี **{corridor_radius_km} กม.**")
 
