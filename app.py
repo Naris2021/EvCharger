@@ -375,6 +375,120 @@ def fetch_supabase_stations(sb_url, sb_key):
         return normalized, f"เชื่อมต่อ Supabase สำเร็จ ({len(normalized):,} สถานีที่มีพิกัดถูกต้อง)"
     except Exception as e:
         return [], f"เชื่อมต่อ Supabase ไม่สำเร็จ: {e}"
+def detect_provider_from_name(name_str):
+    n = name_str.upper()
+    if "PTT" in n or "PLUZ" in n:
+        return "PTT EV Station PluZ"
+    if "PEA" in n or "VOLTA" in n:
+        return "PEA VOLTA"
+    if "ELEX" in n or "EGAT" in n:
+        return "EleX by EGAT"
+    if "EA ANYWHERE" in n or "EA " in n:
+        return "EA Anywhere"
+    if "IGREEN" in n:
+        return "iGreen+"
+    if "EVOLT" in n:
+        return "Evolt"
+    if "REVER" in n:
+        return "ReverSharger"
+    if "TESLA" in n or "SUPERCHARGER" in n:
+        return "Tesla Supercharger"
+    return "Other / General"
+
+@st.cache_data(ttl=900, show_spinner=False)
+def search_longdo_live(lat, lon, radius_km, api_key):
+    if not api_key:
+        return []
+    keywords = ["สถานีชาร์จ", "EV Station", "PEA VOLTA", "PluZ", "EleX"]
+    found_map = {}
+    span_deg = max(0.05, min(0.8, (radius_km / 111.0) * 1.3))
+    url = "https://longdo.com"
+
+    for kw in keywords:
+        try:
+            params = {
+                "keyword": kw,
+                "lat": lat,
+                "lon": lon,
+                "span": f"{span_deg:.4f},{span_deg:.4f}",
+                "limit": 50,
+                "key": api_key.strip()
+            }
+            resp = requests.get(url, params=params, timeout=6)
+            if resp.status_code == 200:
+                items = resp.json().get("data", [])
+                for item in items:
+                    st_id = str(item.get("id") or "")
+                    st_name = str(item.get("name") or "").strip()
+                    st_lat, st_lon = parse_clean_coords(item.get("lat"), item.get("lon"))
+                    if not st_name or st_lat is None or st_lon is None:
+                        continue
+                    key_id = st_id if st_id else f"{st_lat:.5f}_{st_lon:.5f}"
+                    if key_id not in found_map:
+                        is_ac = "AC" in st_name.upper() or "TYPE 2" in st_name.upper()
+                        st_type = "AC Normal Charge" if is_ac else "DC Fast Charge"
+                        found_map[key_id] = {
+                            "id": f"ld_{key_id}",
+                            "name": f"{st_name} [Longdo Live]",
+                            "provider": detect_provider_from_name(st_name),
+                            "lat": st_lat,
+                            "lon": st_lon,
+                            "type": st_type,
+                            "power_kw": 22.0 if is_ac else 120.0,
+                            "connectors": "Type 2" if is_ac else "CCS2",
+                            "amenities": [],
+                            "province": "-"
+                        }
+        except Exception:
+            continue
+    return list(found_map.values())
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_osrm_route(coords_tuple):
+    if len(coords_tuple) < 2:
+        return 0.0, 0.0, [], []
+    coord_str = ";".join([f"{lon},{lat}" for lat, lon in coords_tuple])
+    url = f"http://project-osrm.org{coord_str}"
+    params = {"overview": "full", "geometries": "geojson", "steps": "false"}
+    try:
+        resp = requests.get(url, params=params, timeout=8)
+        data = resp.json()
+        if data.get("code") == "Ok" and data.get("routes"):
+            route = data["routes"][0]
+            dist_km = route["distance"] / 1000.0
+            dur_min = route["duration"] / 60.0
+            geom = [(lat, lon) for lon, lat in route["geometry"]["coordinates"]]
+            legs = [
+                {"distance_km": leg["distance"] / 1000.0, "duration_min": leg["duration"] / 60.0}
+                for leg in route.get("legs", [])
+            ]
+            return dist_km, dur_min, geom, legs
+    except Exception:
+        pass
+    total_km = 0.0
+    legs = []
+    for i in range(len(coords_tuple) - 1):
+        d = haversine_km(*coords_tuple[i], *coords_tuple[i + 1]) * 1.25
+        total_km += d
+        legs.append({"distance_km": d, "duration_min": (d / 75.0) * 60.0})
+    return total_km, (total_km / 75.0) * 60.0, list(coords_tuple), legs
+
+def point_to_route_min_dist(lat, lon, route_geom):
+    if not route_geom:
+        return 999.0
+    sampled = route_geom[::5] if len(route_geom) > 20 else route_geom
+    return min(haversine_km(lat, lon, r_lat, r_lon) for r_lat, r_lon in sampled)
+
+def build_gmaps_multi_url(points_list):
+    if len(points_list) < 2:
+        return ""
+    origin = f"{points_list[0][0]},{points_list[0][1]}"
+    dest = f"{points_list[-1][0]},{points_list[-1][1]}"
+    base = f"https://google.com{origin}&destination={dest}&travelmode=driving"
+    if len(points_list) > 2:
+        wps = "|".join([f"{p[0]},{p[1]}" for p in points_list[1:-1]])
+        base += f"&waypoints={urllib.parse.quote(wps)}"
+    return base
 
 # ==========================================
 # 4. SIDEBAR: EV SPEC, SUPABASE, AMENITIES & MAP
