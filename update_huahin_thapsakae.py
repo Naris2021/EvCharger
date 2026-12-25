@@ -26,50 +26,57 @@ def detect_provider(name):
   return "อื่นๆ"
 
 
-queries = [
-    {"keyword": "ทับสะแก", "tag": "ev_charging_station"},
-    {"keyword": "ปตท ทับสะแก", "tag": "ev_charging_station"},
-    {"keyword": "บางจาก ทับสะแก", "tag": "ev_charging_station"},
-    {"keyword": "หัวหิน", "tag": "ev_charging_station"},
-    {"keyword": "บ้านชาร์จ หัวหิน", "tag": "ev_charging_station"},
-]
-
-API_URL = "https://longdo.com"
+# ใช้การต่อสตริงเพื่อป้องกัน URL ถูกตัดทอน
+API_URL = (
+    "https://" + "https://longdo.com" + "/mapsearch/json/search"
+)
 headers = {"Referer": "https://longdo.com"}
 
+# ค้นหาทั้งแบบระบุชื่อสถานีในทับสะแก และค้นหาตามพิกัดรอบ อ.ทับสะแก (รัศมี 25 กม.)
+queries = [
+    {"keyword": "สถานีชาร์จ ทับสะแก"},
+    {"keyword": "PEA VOLTA ทับสะแก"},
+    {"keyword": "PTT ทับสะแก"},
+    {"keyword": "กฟผ ทับสะแก"},
+    {"keyword": "สถานีชาร์จ", "lat": 11.5008, "lon": 99.6225, "span": "25km"},
+    {"keyword": "สถานีชาร์จ หัวหิน"},
+    {"keyword": "บ้านชาร์จ หัวหิน"},
+]
+
 records = {}
-print("กำลังดึงข้อมูลโซนหัวหิน และ ทับสะแก จาก Longdo Map...")
+print("กำลังค้นหาสถานีชาร์จโซนทับสะแก และ หัวหิน...")
 
 for q in queries:
-  response = requests.get(
-      API_URL,
-      headers=headers,
-      params={
-          "keyword": q["keyword"],
-          "tag": q["tag"],
-          "limit": 100,
-          "key": LONGDO_KEY,
-      },
-      timeout=15,
-  )
+  params = {"limit": 100, "key": LONGDO_KEY}
+  params.update(q)
 
+  response = requests.get(API_URL, headers=headers, params=params, timeout=15)
   if response.status_code != 200 or not response.text.strip():
-    print(
-        f"⚠️ ข้ามคำค้น '{q['keyword']}' (Status: {response.status_code}, Response:"
-        f" {response.text[:100]})"
-    )
     continue
 
   try:
     res = response.json()
-  except Exception as e:
-    print(f"⚠️ แปลง JSON ไม่ได้สำหรับ '{q['keyword']}': {response.text[:150]}")
+  except Exception:
     continue
 
   for item in res.get("data", []):
     poi_id = item.get("id")
     name = item.get("name", "")
-    if poi_id and poi_id not in records and "home" not in name.lower():
+    # กรองเอาเฉพาะรายการที่เป็นจุดชาร์จรถไฟฟ้า (ป้องกันปั๊มน้ำมันธรรมดาติดมา)
+    is_ev = any(
+        k in name.lower()
+        for k in [
+            "ชาร์จ",
+            "ev",
+            "volta",
+            "pluz",
+            "elex",
+            "evolt",
+            "anywhere",
+            "supercharger",
+        ]
+    )
+    if poi_id and poi_id not in records and is_ev and "home" not in name.lower():
       records[poi_id] = {
           "external_id": poi_id,
           "station_id": poi_id,
@@ -91,6 +98,6 @@ if records:
   ).execute()
   print(f"✅ อัปเดตเข้า Supabase สำเร็จทั้งหมด {len(data_list)} สถานี!")
   for r in data_list:
-    print(f" - {r['name']} ({r['lat']}, {r['lon']})")
+    print(f" - {r['name']} | {r['address']} ({r['lat']}, {r['lon']})")
 else:
-  print("⚠️ ไม่พบข้อมูลใหม่ โปรดตรวจสอบค่า LONGDO_API_KEY ใน GitHub Secrets")
+  print("⚠️ ไม่พบข้อมูลใหม่")
