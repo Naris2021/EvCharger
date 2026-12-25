@@ -1,0 +1,27 @@
+name: Sync All Thailand EV Stations
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 19 * * 0'
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run sync_all_thailand.py
+        env:
+          LONGDO_API_KEY: ${{ secrets.LONGDO_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python sync_all_thailand.py
