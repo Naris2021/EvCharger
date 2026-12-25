@@ -1,0 +1,29 @@
+name: Auto Patch app.py
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run patch_app.py
+        run: python patch_app.py
+
+      - name: Save updated app.py to GitHub
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add app.py
+          git commit -m "Auto update radius slider in app.py" || echo "No changes"
+          git push
