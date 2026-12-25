@@ -411,7 +411,7 @@ def search_longdo_live(lat, lon, radius_km, api_key):
                 "limit": 50,
                 "key": api_key.strip()
             }
-            resp = requests.get(url, params=params, timeout=6)
+            resp = requests.get(url, headers={"Referer": "https://longdo.com"}, params=params, timeout=6)
             if resp.status_code == 200:
                 items = resp.json().get("data", [])
                 for item in items:
@@ -993,8 +993,6 @@ else:
         st.info(f"ไม่พบสถานีประเภท {quick_charger_btn} ในรายการที่กรองไว้")
     else:
     st.success(f"🔍 พบสถานีชาร์จที่ตรงตามเงื่อนไขทั้งหมด **{len(display_stations)} แห่ง** (จากที่กรองในรัศมี {len(filtered_stations)} แห่ง)")
-    with st.expander("📋 ดูตารางเปรียบเทียบสถานีชาร์จทั้งหมดที่ผ่านเกณฑ์", expanded=False):   
-    else:
         with st.expander("📋 ดูตารางเปรียบเทียบสถานีชาร์จทั้งหมดที่ผ่านเกณฑ์", expanded=False):
             df_st = pd.DataFrame([
                 {
