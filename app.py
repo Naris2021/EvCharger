@@ -624,7 +624,7 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
         st.session_state.search_radius_km = corridor_radius_km
 
 parsed_gps = geocode_place(gps_query, ld_key_input)
-if parsed_gps:
+    if parsed_gps:
         st.session_state.gps_coords = parsed_gps
     else:
         st.warning(f"⚠️ ไม่พบสถานที่ '{gps_query}' ลองพิมพ์ชื่อเต็ม (เช่น 'ประจวบคีรีขันธ์') หรือวางลิงก์ Google Maps")
