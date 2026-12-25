@@ -1,6 +1,6 @@
 import os
-import time
 import requests
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 LONGDO_API_KEY = os.environ.get("LONGDO_API_KEY", "").strip()
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
@@ -62,60 +62,50 @@ def detect_provider(name):
         return "Tesla Supercharger"
     return "Other / General"
 
-def sync_all():
-    if not LONGDO_API_KEY or not SUPABASE_URL or not SUPABASE_KEY:
-        raise ValueError("กรุณาตั้งค่า Secrets: LONGDO_API_KEY, SUPABASE_URL, SUPABASE_KEY ใน GitHub ก่อนรัน")
-
-    all_stations = {}
+def fetch_single_keyword(prov, lat, lon, kw):
     url = "https://search.longdo.com/mapsearch/json/search"
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
         "Referer": "https://map.longdo.com/"
     }
-
-    for prov, lat, lon in PROVINCE_CENTERS:
-        for kw in KEYWORDS:
-            try:
-                r = requests.get(
-                    url,
-                    params={
-                        "keyword": kw,
-                        "lat": lat,
-                        "lon": lon,
-                        "span": "0.6,0.6",
-                        "limit": 100,
-                        "key": LONGDO_API_KEY
-                    },
-                    headers=headers,
-                    timeout=12
-                )
-                if r.status_code != 200 or not r.text or not r.text.strip():
+    results = {}
+    try:
+        r = requests.get(
+            url,
+            params={
+                "keyword": kw,
+                "lat": lat,
+                "lon": lon,
+                "span": "0.6,0.6",
+                "limit": 100,
+                "key": LONGDO_API_KEY
+            },
+            headers=headers,
+            timeout=10
+        )
+        if r.status_code == 200 and r.text and r.text.strip():
+            data = r.json()
+            for item in data.get("data", []):
+                name = str(item.get("name", "")).strip()
+                ilat, ilon = item.get("lat"), item.get("lon")
+                eid = str(item.get("id", ""))
+                if not name or ilat is None or ilon is None:
                     continue
-                data = r.json()
-                for item in data.get("data", []):
-                    name = str(item.get("name", "")).strip()
-                    ilat, ilon = item.get("lat"), item.get("lon")
-                    eid = str(item.get("id", ""))
-                    if not name or ilat is None or ilon is None:
-                        continue
-                    uid = f"ld_{eid}" if eid else f"ld_{float(ilat):.5f}_{float(ilon):.5f}"
-                    all_stations[uid] = {
-                        "external_id": uid,
-                        "name": name,
-                        "provider": detect_provider(name),
-                        "lat": float(ilat),
-                        "lon": float(ilon)
-                    }
-                time.sleep(0.15)
-            except Exception:
-                continue
-        print(f"สแกน {prov} เสร็จ (สะสม {len(all_stations)} แห่ง)")
+                uid = f"ld_{eid}" if eid else f"ld_{float(ilat):.5f}_{float(ilon):.5f}"
+                results[uid] = {
+                    "external_id": uid,
+                    "name": name,
+                    "provider": detect_provider(name),
+                    "lat": float(ilat),
+                    "lon": float(ilon)
+                }
+    except Exception:
+        pass
+    return results
 
-    rows = list(all_stations.values())
-    if not rows:
-        print("ไม่พบข้อมูลจาก Longdo API (โปรดตรวจสอบ API Key)")
-        return
-
+def upload_province_batch(prov_stations):
+    if not prov_stations:
+        return True
     endpoint = f"{SUPABASE_URL.rstrip('/')}/rest/v1/ev_stations?on_conflict=external_id"
     sb_headers = {
         "apikey": SUPABASE_KEY,
@@ -123,11 +113,42 @@ def sync_all():
         "Content-Type": "application/json",
         "Prefer": "resolution=merge-duplicates"
     }
-    for i in range(0, len(rows), 500):
-        resp = requests.post(endpoint, headers=sb_headers, json=rows[i:i+500], timeout=20)
-        print(f"อัปโหลดชุดที่ {i//500 + 1} ({len(rows[i:i+500])} รายการ): สถานะ {resp.status_code}")
-        if resp.status_code not in (200, 201):
-            print("รายละเอียด:", resp.text[:200])
+    try:
+        resp = requests.post(endpoint, headers=sb_headers, json=prov_stations, timeout=15)
+        return resp.status_code in (200, 201)
+    except Exception:
+        return False
+
+def sync_all_fast():
+    if not LONGDO_API_KEY or not SUPABASE_URL or not SUPABASE_KEY:
+        raise ValueError("กรุณาตั้งค่า Secrets: LONGDO_API_KEY, SUPABASE_URL, SUPABASE_KEY ใน GitHub ก่อนรัน")
+
+    seen_ids = set()
+    total_saved = 0
+
+    for idx, (prov, lat, lon) in enumerate(PROVINCE_CENTERS, 1):
+        prov_map = {}
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            futures = [executor.submit(fetch_single_keyword, prov, lat, lon, kw) for kw in KEYWORDS]
+            for fut in as_completed(futures):
+                res = fut.result()
+                for uid, st_obj in res.items():
+                    if uid not in seen_ids:
+                        prov_map[uid] = st_obj
+
+        new_rows = list(prov_map.values())
+        if new_rows:
+            ok = upload_province_batch(new_rows)
+            if ok:
+                seen_ids.update(prov_map.keys())
+                total_saved += len(new_rows)
+                print(f"[{idx}/77] {prov}: บันทึกเพิ่ม {len(new_rows)} แห่ง (สะสม {total_saved})")
+            else:
+                print(f"[{idx}/77] {prov}: พบ {len(new_rows)} แห่ง แต่บันทึกไม่สำเร็จ")
+        else:
+            print(f"[{idx}/77] {prov}: ไม่มีข้อมูลใหม่ (สะสม {total_saved})")
+
+    print(f"เสร็จสิ้นทั้งหมด 77 จังหวัด | บันทึกรวม {total_saved} สถานี")
 
 if __name__ == "__main__":
-    sync_all()
+    sync_all_fast()
