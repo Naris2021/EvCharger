@@ -178,6 +178,8 @@ if "dest_text" not in st.session_state:
     st.session_state.dest_text = "ประจวบคีรีขันธ์"
 if "search_radius_km" not in st.session_state:
     st.session_state.search_radius_km = 15
+if "search_radius_km" not in st.session_state:
+    st.session_state.search_radius_km = 15
 
 # ==========================================
 # 3. HELPER FUNCTIONS (TOU, GOOGLE MAPS PARSER, SUPABASE, OSRM)
@@ -542,6 +544,16 @@ else:
                 st.session_state.origin_text,
             )
             st.rerun()
+
+    corridor_radius_km = st.slider(
+        "📏 ปรับระยะการค้นหาสถานีชาร์จห่างจากแนวเส้นทางไม่เกิน (กม.)",
+        min_value=1,
+        max_value=50,
+        value=min(st.session_state.search_radius_km, 50),
+        step=1,
+        key="route_radius_slider"
+    )
+    st.session_state.search_radius_km = corridor_radius_km
 
     corridor_radius_km = st.slider(
         "📏 ปรับระยะการค้นหาสถานีชาร์จห่างจากแนวเส้นทางไม่เกิน (กม.)",
