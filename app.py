@@ -400,6 +400,7 @@ def search_longdo_live(lat, lon, radius_km, api_key):
     found_map = {}
     span_deg = max(0.05, min(0.8, (radius_km / 111.0) * 1.3))
     url = "https://" + "search." + "longdo.com" + "/mapsearch/json/search"
+    headers = {"Referer": "https://longdo.com"}
 
     for kw in keywords:
         try:
@@ -411,7 +412,7 @@ def search_longdo_live(lat, lon, radius_km, api_key):
                 "limit": 50,
                 "key": api_key.strip()
             }
-            resp = requests.get(url, headers={"Referer": "https://longdo.com"}, params=params, timeout=6)
+            resp = requests.get(url, headers=headers, params=params, timeout=6)
             if resp.status_code == 200:
                 items = resp.json().get("data", [])
                 for item in items:
