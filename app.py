@@ -821,16 +821,19 @@ zoom_level = 12 if search_mode == "ค้นหาสถานีรอบพิ
 
 m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_level, tiles=None)
 
+esri_base = "https://arcgisonline.com" + "/ArcGIS/rest/services/"
+tile_suffix = "/MapServer/tile/{z}/{y}/{x}"
+
 if "Satellite Hybrid" in map_style:
     folium.TileLayer(
-        tiles="https://arcgisonline.com{z}/{y}/{x}",
+        tiles=esri_base + "World_Imagery" + tile_suffix,
         attr="Esri World Imagery",
         name="Satellite Imagery",
         overlay=False,
         control=True
     ).add_to(m)
     folium.TileLayer(
-        tiles="https://arcgisonline.com{z}/{y}/{x}",
+        tiles=esri_base + "Reference/World_Boundaries_and_Places" + tile_suffix,
         attr="Esri Labels",
         name="Labels & Roads",
         overlay=True,
@@ -838,7 +841,7 @@ if "Satellite Hybrid" in map_style:
     ).add_to(m)
 elif "Satellite Pure" in map_style:
     folium.TileLayer(
-        tiles="https://arcgisonline.com{z}/{y}/{x}",
+        tiles=esri_base + "World_Imagery" + tile_suffix,
         attr="Esri World Imagery",
         name="Satellite Pure",
         overlay=False,
@@ -846,6 +849,7 @@ elif "Satellite Pure" in map_style:
     ).add_to(m)
 else:
     folium.TileLayer("OpenStreetMap", name="OpenStreetMap").add_to(m)
+
 
 if len(route_geom) >= 2:
     folium.PolyLine(
