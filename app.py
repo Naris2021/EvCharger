@@ -812,17 +812,13 @@ filtered_stations.sort(key=lambda x: x["dist_from_origin_km"])
 # ==========================================
 # 8. INTERACTIVE SATELLITE MAP WITH HOVER TOOLTIPS
 # ==========================================
-st.subheader("🛰️ แผนที่เส้นทางและสถานีชาร์จ (ชี้ที่หมุดเพื่อดูชื่อและรายละเอียด)")
-st.caption(f"📍 กำลังแสดงหมุดสถานีชาร์จบนแผนที่จำนวน **{len(filtered_stations)} แห่ง** (จากฐานข้อมูลทั้งหมด {len(active_stations):,} แห่ง)")
-
-center_lat = float(np.mean([p["lat"] for p in all_route_points]))
-center_lon = float(np.mean([p["lon"] for p in all_route_points]))
-zoom_level = 12 if search_mode == "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว" else 8
-
-m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_level, tiles=None)
-
-esri_base = "https://server. arcgisonline.com" + "/ArcGIS/rest/services/"
+sub = "server"
+dom = "arcgisonline.com"
+esri_base = f"https://{sub}.{dom}/ArcGIS/rest/services/"
 tile_suffix = "/MapServer/tile/{z}/{y}/{x}"
+
+# สร้างแผนที่โดยใช้ OpenStreetMap เป็นฐานหลักก่อน (รับประกันภาพแผนที่ขึ้น 100%)
+m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_level, tiles="OpenStreetMap")
 
 if "Satellite Hybrid" in map_style:
     folium.TileLayer(
@@ -847,103 +843,6 @@ elif "Satellite Pure" in map_style:
         overlay=False,
         control=True
     ).add_to(m)
-else:
-    folium.TileLayer("OpenStreetMap", name="OpenStreetMap").add_to(m)
-
-
-if len(route_geom) >= 2:
-    folium.PolyLine(
-        locations=route_geom,
-        color="#00E5FF" if "Satellite" in map_style else "#1E88E5",
-        weight=5,
-        opacity=0.9,
-        tooltip=f"เส้นทางรวม {total_dist_km:.1f} กม. (~{int(total_dur_min // 60)} ชม. {int(total_dur_min % 60)} นาที)"
-    ).add_to(m)
-
-# Origin / GPS Pin
-origin_label = "จุดพิกัดค้นหา (GPS)" if search_mode == "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว" else "จุดเริ่มต้น"
-safe_origin_name = html.escape(str(origin_geo['name']))
-folium.Marker(
-    location=[origin_geo["lat"], origin_geo["lon"]],
-    tooltip=folium.Tooltip(f"🟢 <b>{origin_label}:</b> {safe_origin_name}", sticky=True),
-    popup=folium.Popup(f"<b>{origin_label}</b><br>{safe_origin_name}<br>พิกัด: {origin_geo['lat']:.5f}, {origin_geo['lon']:.5f}", max_width=260),
-    icon=folium.Icon(color="green", icon="play", prefix="fa")
-).add_to(m)
-
-# Radius Circle for GPS Mode
-if search_mode == "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว":
-    folium.Circle(
-        location=[origin_geo["lat"], origin_geo["lon"]],
-        radius=corridor_radius_km * 1000,
-        color="#00E5FF",
-        fill=True,
-        fill_opacity=0.1,
-        tooltip=f"รัศมีค้นหา {corridor_radius_km} กม."
-    ).add_to(m)
-
-# Custom Waypoints & Destination Pins (Route Mode)
-if search_mode != "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว":
-    for idx, wp in enumerate(st.session_state.waypoints):
-        leg_dist = route_legs[idx]["distance_km"] if idx < len(route_legs) else 0
-        safe_wp_name = html.escape(str(wp['name']))
-        folium.Marker(
-            location=[wp["lat"], wp["lon"]],
-            tooltip=folium.Tooltip(
-                f"🟠 <b>จุดแวะที่ {idx + 1}:</b> {safe_wp_name} (ระยะช่วงนี้ {leg_dist:.1f} กม.)",
-                sticky=True
-            ),
-            popup=folium.Popup(
-                f"<b>จุดแวะที่ {idx + 1}</b><br>{safe_wp_name}<br>"
-                f"ระยะทางช่วงก่อนหน้า: {leg_dist:.1f} กม.<br>"
-                f"พิกัด: {wp['lat']:.5f}, {wp['lon']:.5f}",
-                max_width=260
-            ),
-            icon=folium.Icon(color="orange", icon="flag", prefix="fa")
-        ).add_to(m)
-
-    if dest_geo:
-        safe_dest_name = html.escape(str(dest_geo['name']))
-        folium.Marker(
-            location=[dest_geo["lat"], dest_geo["lon"]],
-            tooltip=folium.Tooltip(f"🔴 <b>จุดหมายปลายทาง:</b> {safe_dest_name} (รวม {total_dist_km:.1f} กม.)", sticky=True),
-            popup=folium.Popup(f"<b>จุดหมายปลายทาง</b><br>{safe_dest_name}<br>ระยะทางรวม: {total_dist_km:.1f} กม.", max_width=260),
-            icon=folium.Icon(color="red", icon="stop", prefix="fa")
-        ).add_to(m)
-
-# EV Charging Station Pins
-all_map_coords = [[p["lat"], p["lon"]] for p in all_route_points]
-for st_item in filtered_stations:
-    is_dc = st_item["type"] == "DC Fast Charge"
-    pin_color = "blue" if is_dc else "purple"
-    safe_st_name = html.escape(str(st_item["name"]))
-    safe_provider = html.escape(str(st_item["provider"]))
-    safe_conns = html.escape(str(st_item["connectors"]))
-    amenities_str = html.escape(", ".join(st_item["amenities"])) if st_item["amenities"] else "ไม่มีข้อมูล"
-
-    tooltip_html = (
-        f"⚡ <b>{safe_st_name}</b> ({safe_provider})<br>"
-        f"หัวชาร์จ: {st_item['type']} {st_item['power_kw']} kW | ห่าง {st_item['dist_from_route_km']} กม.<br>"
-        f"สิ่งอำนวยความสะดวก: {amenities_str}"
-    )
-    popup_html = (
-        f"<b>{safe_st_name}</b><br>"
-        f"ผู้ให้บริการ: {safe_provider}<br>"
-        f"กำลังไฟ: {st_item['power_kw']} kW ({safe_conns})<br>"
-        f"พิกัด: {st_item['lat']:.5f}, {st_item['lon']:.5f}<br>"
-        f"สิ่งอำนวยความสะดวก: {amenities_str}"
-    )
-    folium.Marker(
-        location=[st_item["lat"], st_item["lon"]],
-        tooltip=folium.Tooltip(tooltip_html, sticky=True),
-        popup=folium.Popup(popup_html, max_width=300),
-        icon=folium.Icon(color=pin_color, icon="bolt", prefix="fa")
-    ).add_to(m)
-    all_map_coords.append([st_item["lat"], st_item["lon"]])
-
-if len(all_map_coords) > 1:
-    m.fit_bounds(all_map_coords, padding=(30, 30))
-
-st_folium(m, width=None, height=500, returned_objects=[])
 
 # ==========================================
 # 9. STATION TABLE & AUTO CHARGING CALCULATOR
