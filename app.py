@@ -178,8 +178,6 @@ if "dest_text" not in st.session_state:
     st.session_state.dest_text = "ประจวบคีรีขันธ์"
 if "search_radius_km" not in st.session_state:
     st.session_state.search_radius_km = 15
-if "search_radius_km" not in st.session_state:
-    st.session_state.search_radius_km = 15
 
 # ==========================================
 # 3. HELPER FUNCTIONS (TOU, GOOGLE MAPS PARSER, SUPABASE, OSRM)
@@ -286,51 +284,64 @@ def geocode_place(query):
 
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_supabase_stations(sb_url, sb_key):
-    """ดึงข้อมูลสถานีชาร์จจากฐานข้อมูล Supabase (ตาราง ev_stations)"""
     if not sb_url or not sb_key:
         return [], "ยังไม่ได้ระบุ URL หรือ Key ของ Supabase"
     try:
-        endpoint = f"{sb_url.rstrip('/')}/rest/v1/ev_stations?select=*"
-        headers = {
-            "apikey": sb_key.strip(),
-            "Authorization": f"Bearer {sb_key.strip()}",
-            "Content-Type": "application/json"
-        }
-        resp = requests.get(endpoint, headers=headers, timeout=8)
-        if resp.status_code == 200:
-            rows = resp.json()
-            normalized = []
-            for idx, r in enumerate(rows):
-                lat = r.get("lat") or r.get("latitude")
-                lon = r.get("lon") or r.get("lng") or r.get("longitude")
-                if lat is None or lon is None:
-                    continue
-                raw_type = str(r.get("charger_type") or r.get("type") or "DC Fast Charge")
-                st_type = "DC Fast Charge" if "DC" in raw_type.upper() else "AC Normal Charge"
-                power_val = float(r.get("power_kw") or r.get("max_power") or (120 if st_type == "DC Fast Charge" else 22))
-                raw_amen = r.get("amenities")
-                if isinstance(raw_amen, list):
-                    amen_list = raw_amen
-                elif isinstance(raw_amen, str) and raw_amen.strip():
-                    amen_list = [x.strip() for x in raw_amen.split(",") if x.strip()]
-                else:
-                    amen_list = ["ห้องน้ำสะอาด (Restroom)", "ร้านสะดวกซื้อ 7-11"]
+        endpoint = f"{sb_url.rstrip('/')}/rest/v1/ev_stations?select=*&order=id.asc"
+        all_rows = []
+        batch_size = 1000
+        start = 0
 
-                normalized.append({
-                    "id": str(r.get("id") or r.get("external_id") or f"sb_{idx}"),
-                    "name": str(r.get("name") or r.get("station_name") or "สถานีชาร์จ EV"),
-                    "provider": str(r.get("provider") or r.get("operator") or "Other / General"),
-                    "lat": float(lat),
-                    "lon": float(lon),
-                    "type": st_type,
-                    "power_kw": power_val,
-                    "connectors": str(r.get("connectors") or r.get("connector_type") or ("CCS2" if st_type == "DC Fast Charge" else "Type 2")),
-                    "amenities": amen_list,
-                    "province": str(r.get("province") or "-")
-                })
-            return normalized, f"เชื่อมต่อ Supabase สำเร็จ ({len(normalized)} สถานี)"
-        else:
-            return [], f"Supabase ตอบกลับสถานะ {resp.status_code}"
+        while True:
+            end = start + batch_size - 1
+            headers = {
+                "apikey": sb_key.strip(),
+                "Authorization": f"Bearer {sb_key.strip()}",
+                "Content-Type": "application/json",
+                "Range": f"{start}-{end}"
+            }
+            resp = requests.get(endpoint, headers=headers, timeout=12)
+            if resp.status_code in (200, 206):
+                batch = resp.json()
+                all_rows.extend(batch)
+                if len(batch) < batch_size:
+                    break
+                start += batch_size
+            else:
+                if all_rows:
+                    break
+                return [], f"Supabase ตอบกลับสถานะ {resp.status_code}"
+
+        normalized = []
+        for idx, r in enumerate(all_rows):
+            lat = r.get("lat") or r.get("latitude")
+            lon = r.get("lon") or r.get("lng") or r.get("longitude")
+            if lat is None or lon is None:
+                continue
+            raw_type = str(r.get("charger_type") or r.get("type") or "DC Fast Charge")
+            st_type = "DC Fast Charge" if "DC" in raw_type.upper() else "AC Normal Charge"
+            power_val = float(r.get("power_kw") or r.get("max_power") or (120 if st_type == "DC Fast Charge" else 22))
+            raw_amen = r.get("amenities")
+            if isinstance(raw_amen, list):
+                amen_list = raw_amen
+            elif isinstance(raw_amen, str) and raw_amen.strip():
+                amen_list = [x.strip() for x in raw_amen.split(",") if x.strip()]
+            else:
+                amen_list = []
+
+            normalized.append({
+                "id": str(r.get("id") or r.get("external_id") or f"sb_{idx}"),
+                "name": str(r.get("name") or r.get("station_name") or "สถานีชาร์จ EV"),
+                "provider": str(r.get("provider") or r.get("operator") or "Other / General"),
+                "lat": float(lat),
+                "lon": float(lon),
+                "type": st_type,
+                "power_kw": power_val,
+                "connectors": str(r.get("connectors") or r.get("connector_type") or ("CCS2" if st_type == "DC Fast Charge" else "Type 2")),
+                "amenities": amen_list,
+                "province": str(r.get("province") or "-")
+            })
+        return normalized, f"เชื่อมต่อ Supabase สำเร็จ ({len(normalized):,} สถานีทั้งหมด)"
     except Exception as e:
         return [], f"เชื่อมต่อ Supabase ไม่สำเร็จ: {e}"
 
@@ -445,7 +456,7 @@ with st.sidebar:
     selected_amenities = st.multiselect(
         "เลือกสิ่งอำนวยความสะดวกที่ต้องการ",
         AMENITY_OPTIONS,
-        default=["ห้องน้ำสะอาด (Restroom)"]
+        default=[]
     )
     min_amenity_score = st.slider("จำนวนสิ่งอำนวยความสะดวกขั้นต่ำ (รายการ)", 0, 6, 0)
 
@@ -461,7 +472,7 @@ with st.sidebar:
         ["CCS2", "Type 2", "CHAdeMO"],
         default=["CCS2", "Type 2", "CHAdeMO"]
     )
-    min_power_kw = st.slider("กำลังไฟขั้นต่ำ (kW)", 0, 150, 22, step=10)
+    min_power_kw = st.slider("กำลังไฟขั้นต่ำ (kW)", 0, 150, 0, step=10)
 
 # ==========================================
 # 5. MAIN HEADER & TOU STATUS
@@ -544,16 +555,6 @@ else:
                 st.session_state.origin_text,
             )
             st.rerun()
-
-    corridor_radius_km = st.slider(
-        "📏 ปรับระยะการค้นหาสถานีชาร์จห่างจากแนวเส้นทางไม่เกิน (กม.)",
-        min_value=1,
-        max_value=50,
-        value=min(st.session_state.search_radius_km, 50),
-        step=1,
-        key="route_radius_slider"
-    )
-    st.session_state.search_radius_km = corridor_radius_km
 
     corridor_radius_km = st.slider(
         "📏 ปรับระยะการค้นหาสถานีชาร์จห่างจากแนวเส้นทางไม่เกิน (กม.)",
@@ -952,7 +953,7 @@ else:
 
         col_act1, col_act2 = st.columns(2)
         with col_act1:
-            st_nav_url = f"https://google.com{origin_geo['lat']},{origin_geo['lon']}&destination={chosen_st['lat']},{chosen_st['lon']}&travelmode=driving"
+            st_nav_url = f"https://www.google.com/maps/dir/?api=1&origin={origin_geo['lat']},{origin_geo['lon']}&destination={chosen_st['lat']},{chosen_st['lon']}&travelmode=driving"
             st.link_button(f"📍 นำทางไปสถานี {chosen_st['name']}", st_nav_url, use_container_width=True)
         with col_act2:
             if st.button("💾 บันทึกประวัติการคำนวณชาร์จ", use_container_width=True):
