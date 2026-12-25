@@ -34,19 +34,37 @@ queries = [
     {"keyword": "บ้านชาร์จ หัวหิน", "tag": "ev_charging_station"},
 ]
 
+API_URL = "https://longdo.com"
+headers = {"Referer": "https://longdo.com"}
+
 records = {}
 print("กำลังดึงข้อมูลโซนหัวหิน และ ทับสะแก จาก Longdo Map...")
 
 for q in queries:
-  res = requests.get(
-      "https://longdo.com",
+  response = requests.get(
+      API_URL,
+      headers=headers,
       params={
           "keyword": q["keyword"],
           "tag": q["tag"],
           "limit": 100,
           "key": LONGDO_KEY,
       },
-  ).json()
+      timeout=15,
+  )
+
+  if response.status_code != 200 or not response.text.strip():
+    print(
+        f"⚠️ ข้ามคำค้น '{q['keyword']}' (Status: {response.status_code}, Response:"
+        f" {response.text[:100]})"
+    )
+    continue
+
+  try:
+    res = response.json()
+  except Exception as e:
+    print(f"⚠️ แปลง JSON ไม่ได้สำหรับ '{q['keyword']}': {response.text[:150]}")
+    continue
 
   for item in res.get("data", []):
     poi_id = item.get("id")
@@ -72,5 +90,7 @@ if records:
       data_list, on_conflict="external_id"
   ).execute()
   print(f"✅ อัปเดตเข้า Supabase สำเร็จทั้งหมด {len(data_list)} สถานี!")
+  for r in data_list:
+    print(f" - {r['name']} ({r['lat']}, {r['lon']})")
 else:
-  print("⚠️ ไม่พบข้อมูลใหม่")
+  print("⚠️ ไม่พบข้อมูลใหม่ โปรดตรวจสอบค่า LONGDO_API_KEY ใน GitHub Secrets")
