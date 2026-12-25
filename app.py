@@ -255,6 +255,48 @@ def extract_coords_from_gmaps_url(url_or_text):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def geocode_place(query, ld_key=""):
+    query = query.strip()
+    if not query:
+        return None
+    gmaps_res = extract_coords_from_gmaps_url(query)
+    if gmaps_res:
+        if "lat" in gmaps_res:
+            return gmaps_res
+        elif "place_name_fallback" in gmaps_res:
+            query = gmaps_res["place_name_fallback"]
+    if "," in query:
+        parts = query.split(",")
+        if len(parts) == 2:
+            lat, lon = parse_clean_coords(parts[0], parts[1])
+            if lat is not None and lon is not None:
+                return {"name": f"พิกัด ({lat:.5f}, {lon:.5f})", "lat": lat, "lon": lon}
+    active_ld_key = ld_key.strip() if ld_key else (st.secrets.get("LONGDO_API_KEY", "") if hasattr(st, "secrets") else "")
+    if active_ld_key:
+        try:
+            ld_url = "https://" + "search." + "longdo.com" + "/mapsearch/json/search"
+            resp = requests.get(ld_url, params={"keyword": query, "limit": 1, "key": active_ld_key}, timeout=5)
+            if resp.status_code == 200:
+                items = resp.json().get("data", [])
+                if items:
+                    lat, lon = parse_clean_coords(items[0].get("lat"), items[0].get("lon"))
+                    if lat is not None and lon is not None:
+                        return {"name": items[0].get("name", query), "lat": lat, "lon": lon}
+        except Exception:
+            pass
+    try:
+        nom_url = "https://" + "nominatim." + "openstreetmap.org" + "/search"
+        params = {"q": query, "format": "json", "limit": 1, "countrycodes": "th"}
+        headers = {"User-Agent": "ThaiEVRoutePlanner/6.0"}
+        resp = requests.get(nom_url, params=params, headers=headers, timeout=6)
+        data = resp.json()
+        if data:
+            lat, lon = parse_clean_coords(data[0]["lat"], data[0]["lon"])
+            if lat is not None and lon is not None:
+                return {"name": data[0].get("display_name", query).split(",")[0], "lat": lat, "lon": lon}
+    except Exception:
+        pass
+    return None
+
 
 
 @st.cache_data(ttl=600, show_spinner=False)
