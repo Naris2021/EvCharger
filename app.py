@@ -992,6 +992,9 @@ else:
     if not display_stations:
         st.info(f"ไม่พบสถานีประเภท {quick_charger_btn} ในรายการที่กรองไว้")
     else:
+    st.success(f"🔍 พบสถานีชาร์จที่ตรงตามเงื่อนไขทั้งหมด **{len(display_stations)} แห่ง** (จากที่กรองในรัศมี {len(filtered_stations)} แห่ง)")
+    with st.expander("📋 ดูตารางเปรียบเทียบสถานีชาร์จทั้งหมดที่ผ่านเกณฑ์", expanded=False):   
+    else:
         with st.expander("📋 ดูตารางเปรียบเทียบสถานีชาร์จทั้งหมดที่ผ่านเกณฑ์", expanded=False):
             df_st = pd.DataFrame([
                 {
