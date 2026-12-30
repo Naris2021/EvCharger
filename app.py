@@ -619,20 +619,21 @@ st.caption(
 # ==========================================
 from streamlit_geolocation import streamlit_geolocation
 
-# เรียกตัวดึงพิกัด GPS จริงจากเบราว์เซอร์ (จะถาม Allow ครั้งแรกอัตโนมัติ)
+st.markdown("📡 **ดึงพิกัด GPS ปัจจุบัน (กดปุ่มรูปเป้าด้านล่างหากใช้งานบนมือถือ):**")
 loc_gps = streamlit_geolocation()
 
 if (
     loc_gps
     and loc_gps.get("latitude") is not None
     and loc_gps.get("longitude") is not None
-    and not st.session_state.auto_gps_fetched
 ):
-    coord_str = f"{float(loc_gps['latitude']):.6f}, {float(loc_gps['longitude']):.6f}"
-    st.session_state.gps_query_text = coord_str
-    st.session_state.origin_text = coord_str
-    st.session_state.auto_gps_fetched = True
-    st.rerun()
+    new_coord_str = f"{float(loc_gps['latitude']):.6f}, {float(loc_gps['longitude']):.6f}"
+    if st.session_state.get("last_gps_str") != new_coord_str:
+        st.session_state.last_gps_str = new_coord_str
+        st.session_state.gps_query_text = new_coord_str
+        st.session_state.origin_text = new_coord_str
+        st.session_state.auto_gps_fetched = True
+        st.rerun()
 
 search_mode = st.radio(
     "เลือกโหมดการค้นหาและคำนวณ",
@@ -653,9 +654,9 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
     col_g1, col_g2 = st.columns([2.5, 1.5])
     with col_g1:
         gps_query = st.text_input(
-            "พิกัด GPS ปัจจุบัน (ดึงอัตโนมัติ) หรือวางลิงก์ Google Maps / ชื่อสถานที่",
+            "พิกัด GPS ปัจจุบัน หรือวางลิงก์ Google Maps / ชื่อสถานที่",
             value=st.session_state.gps_query_text,
-            placeholder="กดปุ่มรูปเป้าด้านบนเพื่อดึง GPS หรือพิมพ์ชื่อสถานที่ / วางลิงก์ Google Maps..."
+            placeholder="พิมพ์ชื่อสถานที่ (เช่น วังทองหลาง, หัวหิน) หรือวางลิงก์ Google Maps..."
         )
         st.session_state.gps_query_text = gps_query
     with col_g2:
@@ -670,7 +671,7 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
         st.session_state.search_radius_km = corridor_radius_km
 
     if gps_query.strip():
-        parsed_gps = geocode_place(gps_query, ld_key_input)
+        parsed_gps = geocode_place(gps_query.strip(), ld_key_input)
         if parsed_gps:
             origin_geo = parsed_gps
             all_route_points = [origin_geo]
@@ -679,20 +680,20 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
             st.warning(f"⚠️ ไม่พบสถานที่ '{gps_query}' ลองพิมพ์ชื่อเต็ม (เช่น 'ประจวบคีรีขันธ์') หรือวางลิงก์ Google Maps")
 
 else:
-    st.subheader("🗺️ วางแผนเส้นทาง & เพิ่มจุดแวะพักระหว่างทาง (รองรับลิงก์ Google Maps ย่อ)")
+    st.subheader("🗺️ วางแผนเส้นทาง & เพิ่มจุดแวะพักระหว่างทาง")
     col_r1, col_r2, col_r3 = st.columns([2, 2, 1])
     with col_r1:
         origin_input = st.text_input(
-            "📍 จุดเริ่มต้น (ดึง GPS อัตโนมัติ หรือพิมพ์สถานที่)",
+            "📍 จุดเริ่มต้น (กดปุ่มเป้าด้านบนเพื่อดึง GPS หรือพิมพ์ชื่อสถานที่)",
             value=st.session_state.origin_text,
-            placeholder="ระบุจุดเริ่มต้น..."
+            placeholder="เช่น วังทองหลาง กรุงเทพ หรือ 13.7780, 100.6080"
         )
         st.session_state.origin_text = origin_input
     with col_r2:
         dest_input = st.text_input(
             "🏁 จุดหมายปลายทาง (ชื่อสถานที่ / พิกัด / ลิงก์ Google Maps)",
             value=st.session_state.dest_text,
-            placeholder="ระบุจุดหมายปลายทาง..."
+            placeholder="เช่น หัวหิน, พัทยา หรือวางลิงก์ Google Maps"
         )
         st.session_state.dest_text = dest_input
     with col_r3:
@@ -782,24 +783,29 @@ else:
                     if st.button("🗑️ ลบ", key=f"del_{idx}", help="ลบจุดแวะนี้"):
                         st.session_state.waypoints.pop(idx)
                         st.rerun()
-        else:
-            st.caption("ยังไม่มีจุดแวะพักระหว่างทาง (สามารถเพิ่มได้ไม่จำกัดเพื่อคำนวณระยะทางรวมและแสดงบนแผนที่)")
+
+    st.button("🔍 คำนวณเส้นทางและค้นหาสถานีชาร์จ", type="primary", use_container_width=True)
 
     if origin_input.strip() and dest_input.strip():
-        origin_geo = geocode_place(origin_input, ld_key_input)
-        dest_geo = geocode_place(dest_input, ld_key_input)
-        if origin_geo and dest_geo:
+        with st.spinner("กำลังค้นหาพิกัดและคำนวณเส้นทาง..."):
+            origin_geo = geocode_place(origin_input.strip(), ld_key_input)
+            dest_geo = geocode_place(dest_input.strip(), ld_key_input)
+        if not origin_geo:
+            st.warning(f"⚠️ ไม่พบพิกัดจุดเริ่มต้น '{origin_input}' ลองพิมพ์ชื่ออำเภอ/จังหวัด หรือกดปุ่ม GPS ด้านบน")
+        elif not dest_geo:
+            st.warning(f"⚠️ ไม่พบพิกัดจุดหมายปลายทาง '{dest_input}' ลองพิมพ์ชื่ออำเภอ/จังหวัด หรือวางลิงก์ Google Maps")
+        else:
             all_route_points = [origin_geo] + st.session_state.waypoints + [dest_geo]
             coords_tuple = tuple((p["lat"], p["lon"]) for p in all_route_points)
             total_dist_km, total_dur_min, route_geom, route_legs = get_osrm_route(coords_tuple)
-        else:
-            st.warning("⚠️ ไม่พบพิกัดของจุดเริ่มต้นหรือจุดหมายปลายทาง กรุณาตรวจสอบชื่อสถานที่อีกครั้ง")
+            st.success(f"🛣️ เส้นทางจาก **{origin_geo['name']}** ไป **{dest_geo['name']}** ระยะทางรวม **{total_dist_km:.1f} กม.** (~{int(total_dur_min // 60)} ชม. {int(total_dur_min % 60)} นาที)")
+    elif origin_input.strip() and not dest_input.strip():
+        st.info("ℹ️ กรุณาระบุ **จุดหมายปลายทาง** แล้วกดปุ่ม **ค้นหาเส้นทาง**")
+    elif not origin_input.strip() and dest_input.strip():
+        st.info("ℹ️ กรุณาระบุ **จุดเริ่มต้น** หรือกดปุ่มรูปเป้า GPS ด้านบน")
 
 if not all_route_points:
-    st.info("ℹ️ กรุณากดอนุญาตตำแหน่ง GPS (Allow) หรือระบุตำแหน่ง/จุดหมายปลายทางเพื่อเริ่มค้นหา")
     st.stop()
-
-
 
 # ==========================================
 # 6.5 MERGE LONGDO LIVE SEARCH RESULTS
