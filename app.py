@@ -617,22 +617,22 @@ st.caption(
 # ==========================================
 # 6. MODE SELECTOR: GPS NEARBY VS ROUTE & WAYPOINTS
 # ==========================================
-if not st.session_state.auto_gps_fetched:
+from streamlit_geolocation import streamlit_geolocation
+
+# เรียกตัวดึงพิกัด GPS จริงจากเบราว์เซอร์ (จะถาม Allow ครั้งแรกอัตโนมัติ)
+loc_gps = streamlit_geolocation()
+
+if (
+    loc_gps
+    and loc_gps.get("latitude") is not None
+    and loc_gps.get("longitude") is not None
+    and not st.session_state.auto_gps_fetched
+):
+    coord_str = f"{float(loc_gps['latitude']):.6f}, {float(loc_gps['longitude']):.6f}"
+    st.session_state.gps_query_text = coord_str
+    st.session_state.origin_text = coord_str
     st.session_state.auto_gps_fetched = True
-    for api_url, lat_k, lon_k in [
-        ("https://ipwho.is", "latitude", "longitude"),
-        ("https://freeipapi.com", "latitude", "longitude"),
-        ("https://ipapi.co", "latitude", "longitude"),
-    ]:
-        try:
-            r = requests.get(api_url, timeout=3).json()
-            if r.get(lat_k) and r.get(lon_k):
-                coord_str = f"{float(r[lat_k]):.5f}, {float(r[lon_k]):.5f}"
-                st.session_state.gps_query_text = coord_str
-                st.session_state.origin_text = coord_str
-                break
-        except Exception:
-            continue
+    st.rerun()
 
 search_mode = st.radio(
     "เลือกโหมดการค้นหาและคำนวณ",
@@ -653,9 +653,9 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
     col_g1, col_g2 = st.columns([2.5, 1.5])
     with col_g1:
         gps_query = st.text_input(
-            "วางลิงก์ Google Maps (เช่น https://goo.gl...) หรือใส่พิกัด Lat, Lon / ชื่อสถานที่",
+            "พิกัด GPS ปัจจุบัน (ดึงอัตโนมัติ) หรือวางลิงก์ Google Maps / ชื่อสถานที่",
             value=st.session_state.gps_query_text,
-            placeholder="พิมพ์ชื่อสถานที่ (เช่น วังทองหลาง, หัวหิน) หรือวางลิงก์ Google Maps..."
+            placeholder="กดปุ่มรูปเป้าด้านบนเพื่อดึง GPS หรือพิมพ์ชื่อสถานที่ / วางลิงก์ Google Maps..."
         )
         st.session_state.gps_query_text = gps_query
     with col_g2:
@@ -683,14 +683,16 @@ else:
     col_r1, col_r2, col_r3 = st.columns([2, 2, 1])
     with col_r1:
         origin_input = st.text_input(
-            "📍 จุดเริ่มต้น (ชื่อสถานที่ / พิกัด / ลิงก์ Google Maps)",
-            value=st.session_state.origin_text
+            "📍 จุดเริ่มต้น (ดึง GPS อัตโนมัติ หรือพิมพ์สถานที่)",
+            value=st.session_state.origin_text,
+            placeholder="ระบุจุดเริ่มต้น..."
         )
         st.session_state.origin_text = origin_input
     with col_r2:
         dest_input = st.text_input(
             "🏁 จุดหมายปลายทาง (ชื่อสถานที่ / พิกัด / ลิงก์ Google Maps)",
-            value=st.session_state.dest_text
+            value=st.session_state.dest_text,
+            placeholder="ระบุจุดหมายปลายทาง..."
         )
         st.session_state.dest_text = dest_input
     with col_r3:
@@ -714,7 +716,7 @@ else:
     st.session_state.search_radius_km = corridor_radius_km
 
     # Custom Waypoint Adder
-    with st.expander("➕ เพิ่ม / จัดการจุดแวะพักระหว่างทางแบบเลือกเอง (Custom Waypoints)", expanded=True):
+    with st.expander("➕ เพิ่ม / จัดการจุดแวะพักระหว่างทางแบบเลือกเอง (Custom Waypoints)", expanded=False):
         wp_c1, wp_c2, wp_c3 = st.columns([3, 1.5, 1])
         with wp_c1:
             new_wp_query = st.text_input(
@@ -747,7 +749,7 @@ else:
                 custom_label = quick_preset.split("(")[0].strip()
                 target_str = quick_preset.split("(")[1].replace(")", "").strip()
             if target_str:
-                geo = geocode_place(target_str)
+                geo = geocode_place(target_str, ld_key_input)
                 if geo:
                     if custom_label:
                         geo["name"] = custom_label
@@ -794,8 +796,9 @@ else:
             st.warning("⚠️ ไม่พบพิกัดของจุดเริ่มต้นหรือจุดหมายปลายทาง กรุณาตรวจสอบชื่อสถานที่อีกครั้ง")
 
 if not all_route_points:
-    st.info("ℹ️ กรุณาระบุตำแหน่งหรือจุดหมายปลายทางเพื่อเริ่มค้นหา")
+    st.info("ℹ️ กรุณากดอนุญาตตำแหน่ง GPS (Allow) หรือระบุตำแหน่ง/จุดหมายปลายทางเพื่อเริ่มค้นหา")
     st.stop()
+
 
 
 # ==========================================
