@@ -1,4 +1,3 @@
-python
 import streamlit as st
 import streamlit.components.v1 as components
 import pandas as pd
@@ -158,7 +157,7 @@ DEFAULT_STATIONS = [
 ]
 
 # ==========================================
-# 2. SESSION STATE INITIALIZATION (CLEAN SLATE)
+# 2. SESSION STATE INITIALIZATION
 # ==========================================
 if "waypoints" not in st.session_state:
     st.session_state.waypoints = []
@@ -174,7 +173,6 @@ if "gps_coords" not in st.session_state:
     st.session_state.gps_coords = None
 if "auto_gps_fetched" not in st.session_state:
     st.session_state.auto_gps_fetched = False
-ใช้โค้ดอย่างระมัดระวัง
 if "gps_query_text" not in st.session_state:
 st.session_state.gps_query_text = ""
 if "origin_text" not in st.session_state:
@@ -293,7 +291,7 @@ return {"name": f"พิกัด ({lat:.5f}, {lon:.5f})", "lat": lat, "lon": lo
 active_ld_key = ld_key.strip() if ld_key else (st.secrets.get("LONGDO_API_KEY", "") if hasattr(st, "secrets") else "")
 if active_ld_key:
 try:
-ld_url = "https://" + "search." + "longdo.com" + "/mapsearch/json/search"
+ld_url = "longdo.com"
 resp = requests.get(ld_url, params={"keyword": query, "limit": 1, "key": active_ld_key}, timeout=5)
 if resp.status_code == 200:
 items = resp.json().get("data", [])
@@ -304,7 +302,7 @@ return {"name": items[0].get("name", query), "lat": lat, "lon": lon}
 except Exception:
 pass
 try:
-nom_url = "https://" + "nominatim." + "openstreetmap.org" + "/search"
+nom_url = "openstreetmap.org"
 params = {"q": query, "format": "json", "limit": 1, "countrycodes": "th"}
 headers = {"User-Agent": "ThaiEVRoutePlanner/6.0"}
 resp = requests.get(nom_url, params=params, headers=headers, timeout=6)
@@ -408,7 +406,7 @@ return []
 keywords = ["สถานีชาร์จ", "EV Station", "PEA VOLTA", "PluZ", "EleX"]
 found_map = {}
 span_deg = max(0.05, min(0.8, (radius_km / 111.0) * 1.3))
-url = "https://" + "search." + "longdo.com" + "/mapsearch/json/search"
+url = "longdo.com"
 headers = {"Referer": "https://longdo.com"}
 for kw in keywords:
 try:
@@ -453,7 +451,7 @@ def get_osrm_route(coords_tuple):
 if len(coords_tuple) < 2:
 return 0.0, 0.0, [], []
 coord_str = ";".join([f"{lon},{lat}" for lat, lon in coords_tuple])
-url = "http://" + "router." + "project-osrm.org" + f"/route/v1/driving/{coord_str}"
+url = f"project-osrm.org{coord_str}"
 params = {"overview": "full", "geometries": "geojson", "steps": "false"}
 try:
 resp = requests.get(url, params=params, timeout=8)
@@ -682,7 +680,7 @@ key="route_radius_slider"
 )
 st.session_state.search_radius_km = corridor_radius_km
 with st.expander("➕ เพิ่ม / จัดการจุดแวะพักระหว่างทางแบบเลือกเอง (Custom Waypoints)", expanded=False):
-wp_c1, wp_c2 = st.columns([3.5, 1])
+wp_c1, wp_c2 = st.columns([3, 1])
 with wp_c1:
 new_wp_query = st.text_input(
 "ค้นหาชื่อสถานที่, พิกัด Lat, Lon หรือวางลิงก์ Google Maps",
