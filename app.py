@@ -639,7 +639,7 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
         gps_query = st.text_input(
             "วางลิงก์ Google Maps (เช่น https://maps.app.goo.gl/...) หรือใส่พิกัด Lat, Lon / ชื่อสถานที่",
             value=st.session_state.gps_query_text,
-            placeholder="วางลิงก์ Google Maps ย่อ หรือ 12.5835, 99.9482"
+            placeholder="พิมพ์ชื่อสถานที่ (เช่น อ่อนนุช, หัวหิน) หรือวางลิงก์ Google Maps..."
         )
         st.session_state.gps_query_text = gps_query
     with col_g2:
@@ -661,6 +661,7 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
             st.success(f"📌 ศูนย์กลางการค้นหา: **{origin_geo['name']}** (`{origin_geo['lat']:.5f}, {origin_geo['lon']:.5f}`) ในรัศมี **{corridor_radius_km} กม.**")
         else:
             st.warning(f"⚠️ ไม่พบสถานที่ '{gps_query}' ลองพิมพ์ชื่อเต็ม (เช่น 'ประจวบคีรีขันธ์') หรือวางลิงก์ Google Maps")
+
 
 else:
     st.subheader("🗺️ วางแผนเส้นทาง & เพิ่มจุดแวะพักระหว่างทาง (รองรับลิงก์ Google Maps ย่อ)")
