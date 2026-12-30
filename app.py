@@ -170,14 +170,17 @@ if "lock_ev_toggle" not in st.session_state:
     st.session_state.lock_ev_toggle = True
 if "gps_coords" not in st.session_state:
     st.session_state.gps_coords = None
-if "search_mode" not in st.session_state:
-    st.session_state.search_mode = "ค้นหาสถานีรอบพิกัด GPS / จุดเดียว"
+if "auto_gps_fetched" not in st.session_state:
+    st.session_state.auto_gps_fetched = False
+if "gps_query_text" not in st.session_state:
+    st.session_state.gps_query_text = ""
 if "origin_text" not in st.session_state:
-    st.session_state.origin_text = "สุขุมวิท 85 กรุงเทพ"
+    st.session_state.origin_text = ""
 if "dest_text" not in st.session_state:
-    st.session_state.dest_text = "ประจวบคีรีขันธ์"
+    st.session_state.dest_text = ""
 if "search_radius_km" not in st.session_state:
     st.session_state.search_radius_km = 15
+
 
 # ==========================================
 # 3. HELPER FUNCTIONS (TOU, GOOGLE MAPS PARSER, SUPABASE, OSRM)
