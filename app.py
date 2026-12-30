@@ -186,6 +186,22 @@ if "search_radius_km" not in st.session_state:
 # 3. HELPER FUNCTIONS (TOU, GOOGLE MAPS PARSER, SUPABASE, OSRM)
 # ==========================================
 import html
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_ip_location():
+    try:
+        resp = requests.get("https://ipapi.co", timeout=4)
+        if resp.status_code == 200:
+            data = resp.json()
+            lat = data.get("latitude")
+            lon = data.get("longitude")
+            city = data.get("city", "")
+            region = data.get("region", "")
+            if lat and lon:
+                return {"name": f"ตำแหน่งปัจจุบัน ({city} {region})".strip(), "lat": float(lat), "lon": float(lon)}
+    except Exception:
+        pass
+    return None
+
 
 def get_thai_tou_status(dt_th=None):
     if dt_th is None:
@@ -593,6 +609,15 @@ st.caption(
 # ==========================================
 # 6. MODE SELECTOR: GPS NEARBY VS ROUTE & WAYPOINTS
 # ==========================================
+if not st.session_state.auto_gps_fetched:
+    ip_loc = get_ip_location()
+    if ip_loc:
+        coord_str = f"{ip_loc['lat']:.5f}, {ip_loc['lon']:.5f}"
+        st.session_state.gps_coords = ip_loc
+        st.session_state.gps_query_text = coord_str
+        st.session_state.origin_text = coord_str
+    st.session_state.auto_gps_fetched = True
+
 search_mode = st.radio(
     "เลือกโหมดการค้นหาและคำนวณ",
     ["ค้นหาสถานีรอบพิกัด GPS / จุดเดียว", "วางแผนเส้นทาง (ต้นทาง -> ปลายทาง)"],
@@ -613,9 +638,10 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
     with col_g1:
         gps_query = st.text_input(
             "วางลิงก์ Google Maps (เช่น https://maps.app.goo.gl/...) หรือใส่พิกัด Lat, Lon / ชื่อสถานที่",
-            value="13.7058, 100.6012",
+            value=st.session_state.gps_query_text,
             placeholder="วางลิงก์ Google Maps ย่อ หรือ 12.5835, 99.9482"
         )
+        st.session_state.gps_query_text = gps_query
     with col_g2:
         corridor_radius_km = st.slider(
             "📏 ปรับระยะการค้นหารอบจุด (กม.)",
@@ -627,15 +653,14 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
         )
         st.session_state.search_radius_km = corridor_radius_km
 
-    parsed_gps = geocode_place(gps_query, ld_key_input)
-    if parsed_gps:
-        st.session_state.gps_coords = parsed_gps
-    else:
-        st.warning(f"⚠️ ไม่พบสถานที่ '{gps_query}' ลองพิมพ์ชื่อเต็ม (เช่น 'ประจวบคีรีขันธ์') หรือวางลิงก์ Google Maps")
-    origin_geo = st.session_state.gps_coords or {"name": "จุดพิกัดปัจจุบัน", "lat": 13.7058, "lon": 100.6012}
-    all_route_points = [origin_geo]
-
-    st.success(f"📌 ศูนย์กลางการค้นหา: **{origin_geo['name']}** (`{origin_geo['lat']:.5f}, {origin_geo['lon']:.5f}`) ในรัศมี **{corridor_radius_km} กม.**")
+    if gps_query.strip():
+        parsed_gps = geocode_place(gps_query, ld_key_input)
+        if parsed_gps:
+            origin_geo = parsed_gps
+            all_route_points = [origin_geo]
+            st.success(f"📌 ศูนย์กลางการค้นหา: **{origin_geo['name']}** (`{origin_geo['lat']:.5f}, {origin_geo['lon']:.5f}`) ในรัศมี **{corridor_radius_km} กม.**")
+        else:
+            st.warning(f"⚠️ ไม่พบสถานที่ '{gps_query}' ลองพิมพ์ชื่อเต็ม (เช่น 'ประจวบคีรีขันธ์') หรือวางลิงก์ Google Maps")
 
 else:
     st.subheader("🗺️ วางแผนเส้นทาง & เพิ่มจุดแวะพักระหว่างทาง (รองรับลิงก์ Google Maps ย่อ)")
@@ -742,11 +767,19 @@ else:
         else:
             st.caption("ยังไม่มีจุดแวะพักระหว่างทาง (สามารถเพิ่มได้ไม่จำกัดเพื่อคำนวณระยะทางรวมและแสดงบนแผนที่)")
 
-    origin_geo = geocode_place(origin_input) or {"name": origin_input, "lat": 13.7058, "lon": 100.6012}
-    dest_geo = geocode_place(dest_input) or {"name": dest_input, "lat": 11.8124, "lon": 99.7956}
-    all_route_points = [origin_geo] + st.session_state.waypoints + [dest_geo]
-    coords_tuple = tuple((p["lat"], p["lon"]) for p in all_route_points)
-    total_dist_km, total_dur_min, route_geom, route_legs = get_osrm_route(coords_tuple)
+    if origin_input.strip() and dest_input.strip():
+        origin_geo = geocode_place(origin_input, ld_key_input)
+        dest_geo = geocode_place(dest_input, ld_key_input)
+        if origin_geo and dest_geo:
+            all_route_points = [origin_geo] + st.session_state.waypoints + [dest_geo]
+            coords_tuple = tuple((p["lat"], p["lon"]) for p in all_route_points)
+            total_dist_km, total_dur_min, route_geom, route_legs = get_osrm_route(coords_tuple)
+        else:
+            st.warning("⚠️ ไม่พบพิกัดของจุดเริ่มต้นหรือจุดหมายปลายทาง กรุณาตรวจสอบชื่อสถานที่อีกครั้ง")
+
+if not all_route_points:
+    st.info("ℹ️ กรุณาระบุตำแหน่งหรือจุดหมายปลายทางเพื่อเริ่มค้นหา")
+    st.stop()
 
 # ==========================================
 # 6.5 MERGE LONGDO LIVE SEARCH RESULTS
