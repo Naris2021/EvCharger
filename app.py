@@ -180,6 +180,14 @@ if "dest_text" not in st.session_state:
     st.session_state.dest_text = ""
 if "search_radius_km" not in st.session_state:
     st.session_state.search_radius_km = 15
+# รับค่าพิกัดที่ส่งมาจากเบราว์เซอร์ผู้ใช้อัตโนมัติ
+qp = st.query_params
+if "auto_lat" in qp and "auto_lon" in qp and not st.session_state.auto_gps_fetched:
+    coord_str = f"{float(qp['auto_lat']):.5f}, {float(qp['auto_lon']):.5f}"
+    st.session_state.gps_query_text = coord_str
+    st.session_state.origin_text = coord_str
+    st.session_state.auto_gps_fetched = True
+
 
 
 # ==========================================
@@ -609,14 +617,29 @@ st.caption(
 # ==========================================
 # 6. MODE SELECTOR: GPS NEARBY VS ROUTE & WAYPOINTS
 # ==========================================
-if not st.session_state.auto_gps_fetched:
-    ip_loc = get_ip_location()
-    if ip_loc:
-        coord_str = f"{ip_loc['lat']:.5f}, {ip_loc['lon']:.5f}"
-        st.session_state.gps_coords = ip_loc
-        st.session_state.gps_query_text = coord_str
-        st.session_state.origin_text = coord_str
-    st.session_state.auto_gps_fetched = True
+import streamlit.components.v1 as components
+
+if not st.session_state.auto_gps_fetched and "auto_lat" not in st.query_params:
+    components.html(
+        """
+        <script>
+        fetch('https://ipapi.co')
+          .then(res => res.json())
+          .then(data => {
+            if (data.latitude && data.longitude) {
+              const url = new URL(window.parent.location.href);
+              url.searchParams.set('auto_lat', data.latitude);
+              url.searchParams.set('auto_lon', data.longitude);
+              window.parent.history.replaceState({}, '', url);
+              window.parent.location.reload();
+            }
+          })
+          .catch(() => {});
+        </script>
+        """,
+        height=0,
+    )
+
 
 search_mode = st.radio(
     "เลือกโหมดการค้นหาและคำนวณ",
