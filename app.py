@@ -617,29 +617,22 @@ st.caption(
 # ==========================================
 # 6. MODE SELECTOR: GPS NEARBY VS ROUTE & WAYPOINTS
 # ==========================================
-import streamlit.components.v1 as components
-
-if not st.session_state.auto_gps_fetched and "auto_lat" not in st.query_params:
-    components.html(
-        """
-        <script>
-        fetch('https://ipapi.co')
-          .then(res => res.json())
-          .then(data => {
-            if (data.latitude && data.longitude) {
-              const url = new URL(window.parent.location.href);
-              url.searchParams.set('auto_lat', data.latitude);
-              url.searchParams.set('auto_lon', data.longitude);
-              window.parent.history.replaceState({}, '', url);
-              window.parent.location.reload();
-            }
-          })
-          .catch(() => {});
-        </script>
-        """,
-        height=0,
-    )
-
+if not st.session_state.auto_gps_fetched:
+    st.session_state.auto_gps_fetched = True
+    for api_url, lat_k, lon_k in [
+        ("https://ipwho.is", "latitude", "longitude"),
+        ("https://freeipapi.com", "latitude", "longitude"),
+        ("https://ipapi.co", "latitude", "longitude"),
+    ]:
+        try:
+            r = requests.get(api_url, timeout=3).json()
+            if r.get(lat_k) and r.get(lon_k):
+                coord_str = f"{float(r[lat_k]):.5f}, {float(r[lon_k]):.5f}"
+                st.session_state.gps_query_text = coord_str
+                st.session_state.origin_text = coord_str
+                break
+        except Exception:
+            continue
 
 search_mode = st.radio(
     "เลือกโหมดการค้นหาและคำนวณ",
@@ -660,9 +653,9 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
     col_g1, col_g2 = st.columns([2.5, 1.5])
     with col_g1:
         gps_query = st.text_input(
-            "วางลิงก์ Google Maps (เช่น https://maps.app.goo.gl/...) หรือใส่พิกัด Lat, Lon / ชื่อสถานที่",
+            "วางลิงก์ Google Maps (เช่น https://goo.gl...) หรือใส่พิกัด Lat, Lon / ชื่อสถานที่",
             value=st.session_state.gps_query_text,
-            placeholder="พิมพ์ชื่อสถานที่ (เช่น อ่อนนุช, หัวหิน) หรือวางลิงก์ Google Maps..."
+            placeholder="พิมพ์ชื่อสถานที่ (เช่น วังทองหลาง, หัวหิน) หรือวางลิงก์ Google Maps..."
         )
         st.session_state.gps_query_text = gps_query
     with col_g2:
@@ -684,7 +677,6 @@ if search_mode == "ค้นหาสถานีรอบพิกัด GPS / 
             st.success(f"📌 ศูนย์กลางการค้นหา: **{origin_geo['name']}** (`{origin_geo['lat']:.5f}, {origin_geo['lon']:.5f}`) ในรัศมี **{corridor_radius_km} กม.**")
         else:
             st.warning(f"⚠️ ไม่พบสถานที่ '{gps_query}' ลองพิมพ์ชื่อเต็ม (เช่น 'ประจวบคีรีขันธ์') หรือวางลิงก์ Google Maps")
-
 
 else:
     st.subheader("🗺️ วางแผนเส้นทาง & เพิ่มจุดแวะพักระหว่างทาง (รองรับลิงก์ Google Maps ย่อ)")
@@ -727,7 +719,7 @@ else:
         with wp_c1:
             new_wp_query = st.text_input(
                 "ค้นหาชื่อสถานที่, พิกัด Lat, Lon หรือวางลิงก์ Google Maps",
-                placeholder="เช่น ครัวคุณน้อย หาดสามร้อยยอด, https://maps.app.goo.gl/..., หรือ 12.5835, 99.9482",
+                placeholder="เช่น ครัวคุณน้อย หาดสามร้อยยอด, https://goo.gl..., หรือ 12.5835, 99.9482",
                 key="new_wp_input"
             )
         with wp_c2:
@@ -804,6 +796,7 @@ else:
 if not all_route_points:
     st.info("ℹ️ กรุณาระบุตำแหน่งหรือจุดหมายปลายทางเพื่อเริ่มค้นหา")
     st.stop()
+
 
 # ==========================================
 # 6.5 MERGE LONGDO LIVE SEARCH RESULTS
